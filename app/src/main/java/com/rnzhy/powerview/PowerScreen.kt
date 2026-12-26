@@ -57,6 +57,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -959,8 +960,9 @@ internal fun RecordingStatusRow(
     status: String,
     recording: Boolean,
     onToggle: () -> Unit,
+    centerOnReadout: Boolean = false,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Layout(modifier = Modifier.fillMaxWidth(), content = {
         Text(
             text = status,
             color = motionColor(if (recording) CodeColors.Charging else CodeColors.TextDim),
@@ -968,9 +970,21 @@ internal fun RecordingStatusRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
         )
         RecordingPill(recording = recording, onToggle = onToggle)
+    }) { (label, toggle), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val pill = toggle.measure(loose)
+        val width = constraints.maxWidth
+        // 信号页与大数字共用中线，左右对称留出按钮宽度，避免计时文字随按钮移动。
+        val reserved = if (centerOnReadout) 2 * (pill.width + 4.dp.roundToPx()) else pill.width
+        val text = label.measure(loose.copy(maxWidth = (width - reserved).coerceAtLeast(0)))
+        val height = maxOf(text.height, pill.height, constraints.minHeight)
+        val centerWidth = if (centerOnReadout) width else width - pill.width
+        layout(width, height) {
+            text.placeRelative((centerWidth - text.width) / 2, (height - text.height) / 2)
+            pill.placeRelative(width - pill.width, (height - pill.height) / 2)
+        }
     }
 }
 

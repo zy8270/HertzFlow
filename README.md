@@ -13,7 +13,7 @@
   · <a href="LICENSE">MIT</a>
 </p>
 
-<p align="center">Android 7.0 及以上 · arm64-v8a · 构建号 88</p>
+<p align="center">Android 7.0 及以上 · arm64-v8a · 构建号 89</p>
 
 ## 开始使用
 

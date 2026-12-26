@@ -138,7 +138,7 @@ internal fun ColumnScope.SignalHome(
     } else connection
     val scan = if (wifiPage) rememberWifiScan(fine && enabled) else null
     val disconnected = wifiPage && link?.connected != true
-    RecordingStatusRow(status, recording, onToggleRecording)
+    RecordingStatusRow(status, recording, onToggleRecording, centerOnReadout = true)
     val values = (if (wifiPage && selected == null) link?.radio else radio)?.values.orEmpty()
     val available = signalKeys(tab, keys.toSet() + archiveKeys + values.keys)
     val readout = SignalReadout(tab, available, values, selected != null)
