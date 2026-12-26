@@ -20,13 +20,16 @@ import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+// 与功率列表一致，最短显示间隔保留全部原始采样。
+private fun Long.signalBucket(interval: Long) = if (interval <= 1_000L) this else this / interval
+
 internal data class SignalPage(val rows: List<SignalFrame>, val cursor: Long)
 
 // Scan backwards on line boundaries so a long session need not be decoded into memory.
 // A partial final line from an interrupted recording can be skipped.
 internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: Int = 150): SignalPage {
     val rows = ArrayList<SignalFrame>()
-    var bucket = if (before == Long.MAX_VALUE) Long.MAX_VALUE else before / interval
+    var bucket = if (before == Long.MAX_VALUE) Long.MAX_VALUE else before.signalBucket(interval)
     RandomAccessFile(this, "r").use { input ->
         var end = minOf(cursor, input.length())
         var block = 65536
@@ -42,8 +45,8 @@ internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: 
                 if (last > i + 1) {
                     val line = String(bytes, i + 1, last - i - 1, Charsets.UTF_8)
                     val frame = runCatching { decodeSignal(line) }.getOrNull()
-                    if (frame != null && frame.time / interval < bucket) {
-                        bucket = frame.time / interval
+                    if (frame != null && frame.time.signalBucket(interval) < bucket) {
+                        bucket = frame.time.signalBucket(interval)
                         rows += frame
                     }
                 }
@@ -57,59 +60,75 @@ internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: 
     }
 }
 
+internal data class SignalCursor(val index: Int, val end: Long = Long.MAX_VALUE)
+
+internal fun List<File>.signalPage(cursor: SignalCursor, before: Long, interval: Long, limit: Int = 150):
+    Pair<List<SignalFrame>, SignalCursor> {
+    val rows = mutableListOf<SignalFrame>()
+    var next = cursor
+    while (next.index in indices && rows.size < limit) {
+        val f = get(next.index)
+        val page = if (f.isFile) f.signalPage(next.end, rows.lastOrNull()?.time ?: before, interval, limit - rows.size)
+            else SignalPage(emptyList(), 0L)
+        rows.addAll(page.rows)
+        next = if (page.cursor > 0L) next.copy(end = page.cursor) else SignalCursor(next.index - 1)
+    }
+    return rows to next
+}
+
 @Composable
 internal fun SignalList(
-    samples: List<SignalFrame>, tab: Int, interval: Long, source: File?,
-    history: Boolean, modifier: Modifier, onDetails: (SignalFrame) -> Unit,
+    samples: List<SignalFrame>, tab: Int, interval: Long, files: List<File>,
+    modifier: Modifier, onDetails: (SignalFrame) -> Unit,
 ) {
     var fullscreen by remember { mutableStateOf(false) }
-    var page by remember(source, interval) { mutableStateOf(SignalPage(emptyList(), Long.MAX_VALUE)) }
-    val recent = remember(samples, interval, history) {
-        if (history) emptyList() else samples.asReversed().distinctBy { it.time / interval }
-    }
-    val rows = remember(recent, page) {
-        (recent + page.rows).distinctBy { it.time / interval }
+    var cursor by remember(files, interval) { mutableStateOf(SignalCursor(files.lastIndex)) }
+    var past by remember(files, interval) { mutableStateOf(emptyList<SignalFrame>()) }
+    val rows = remember(samples, interval, past) {
+        (samples.asReversed() + past).distinctBy { it.time.signalBucket(interval) }
     }
     val keys = remember(rows, tab) { signalKeys(tab, rows.flatMap { it.radios[tab].values.keys }.toSet()) }
     val hScroll = rememberScrollState()
     val list = rememberLazyListState()
-    val width = 176.dp + 102.dp * keys.size + 190.dp
+    val width = 206.dp + 102.dp * keys.size + 190.dp
     val loadMore by remember {
         derivedStateOf {
             val layout = list.layoutInfo
             (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 6
         }
     }
-    LaunchedEffect(source, interval, loadMore, page.cursor) {
-        if (source == null || !loadMore || page.cursor == 0L) return@LaunchedEffect
+    LaunchedEffect(files, interval, loadMore, cursor) {
+        if (!loadMore || cursor.index < 0) return@LaunchedEffect
         val before = rows.lastOrNull()?.time ?: Long.MAX_VALUE
-        val next = withContext(Dispatchers.IO) {
-            runCatching { source.signalPage(page.cursor, before, interval) }
-                .getOrElse { SignalPage(emptyList(), 0L) }
+        val start = cursor
+        val (batch, next) = withContext(Dispatchers.IO) {
+            try { files.signalPage(start, before, interval) }
+            catch (_: java.io.IOException) { emptyList<SignalFrame>() to SignalCursor(-1) }
         }
-        page = SignalPage(page.rows + next.rows, next.cursor)
+        past = past + batch
+        cursor = next
     }
     val table: @Composable (Modifier) -> Unit = { container ->
         Card(modifier = container, colors = CardDefaults.cardColors(containerColor = C.Panel),
             shape = RoundedCornerShape(10.dp)) {
             Row(Modifier.fillMaxWidth().background(C.PanelAlt), verticalAlignment = Alignment.CenterVertically) {
                 if (fullscreen) BackChevronButton(onClick = { fullscreen = false })
-                Row(Modifier.weight(1f).horizontalScroll(hScroll).padding(horizontal = 12.dp, vertical = 7.dp)) {
-                    ListHeaderCell("时间", 152.dp)
+                Row(Modifier.weight(1f).horizontalScroll(hScroll).padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    ListHeaderCell("时间", 182.dp)
                     keys.forEach { ListHeaderCell(it, 102.dp) }
                     ListHeaderCell("状态", 190.dp)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (rows.isEmpty()) Text(if (source != null && page.cursor != 0L) "正在读取…" else "暂无记录",
+                if (rows.isEmpty()) Text(if (cursor.index >= 0) "正在读取…" else "暂无记录",
                     color = C.Text, fontSize = 13.sp)
                 Box(Modifier.fillMaxSize().horizontalScroll(hScroll)) {
                     LazyColumn(state = list, modifier = Modifier.width(width)) {
-                        items(rows, key = { it.time / interval }) { frame ->
+                        items(rows, key = { it.time.signalBucket(interval) }) { frame ->
                             val radio = frame.radios[tab]
                             Row(Modifier.fillMaxWidth().clickable { onDetails(frame) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss"), 152.dp, muted)
+                                .padding(horizontal = 12.dp, vertical = 1.dp)) {
+                                ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), 182.dp, muted)
                                 keys.forEachIndexed { index, k ->
                                     val value = radio.values[k]
                                     ListCell(value?.metricText(k) ?: "—", 102.dp,
@@ -120,7 +139,7 @@ internal fun SignalList(
                             HorizontalDivider(color = C.Border.copy(alpha = 0.5f))
                         }
                         if (rows.isNotEmpty()) item {
-                            Text(if (source == null || page.cursor == 0L) "已到最早的记录" else "继续下滑加载更早的记录…",
+                            Text(if (cursor.index < 0) "已到最早的记录" else "继续下滑加载更早的记录…",
                                 color = muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                         }
                     }

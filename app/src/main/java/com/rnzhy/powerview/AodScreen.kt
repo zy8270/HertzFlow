@@ -51,25 +51,22 @@ private const val DRIFT_RANGE_FRACTION = 0.15f
 /**
  * 全屏伪息屏（AOD）显示。
  *
- * 纯黑背景 + 居中功率 + 时间与电池电量，隐藏所有其它 UI。
+ * 纯黑背景 + 居中读数 + 时间与电池电量，隐藏所有其它 UI。
  * 为防止 OLED 烧屏，内容每 45 秒在 ±15% 屏高范围内**随机**上下跳变一次。
  * 点击任意位置退出。
  */
 @Composable
-fun AodScreen(
-    info: PowerInfo?,
+internal fun AodScreen(
+    reading: HeadlineValue,
+    gestures: Modifier,
     levelPercent: Int,
     onExit: () -> Unit,
+    charging: Boolean,
+    hideBattery: Boolean,
+    signalTitle: String? = null,
     modifier: Modifier = Modifier,
-    /** 数据源为插座时的功率覆盖值（插座只有输出语义，符号恒为 +）。 */
-    powerOverride: Double? = null,
-    chargingOverride: Boolean? = null,
-    /** 插座数据源下不显示手机电量（那是本机电池的信息）。 */
-    hideBattery: Boolean = false,
 ) {
-    val powerValue = if (hideBattery) powerOverride else info?.powerW
-    val display = powerValue?.let { String.format(Locale.US, "%.2f", it) } ?: "--.--"
-    val charging = chargingOverride ?: (info?.isCharging == true)
+    val display = reading.text
 
     // 漂移偏移（相对屏高比例）：0 = 居中，±DRIFT_RANGE_FRACTION 为上下极限
     var driftDy by remember { mutableFloatStateOf(0f) }
@@ -103,7 +100,7 @@ fun AodScreen(
                 onClick = onExit,
             ),
     ) {
-        val numberSize = powerTextSize(display, maxWidth - 85.dp, 72)
+        val numberSize = powerTextSize(display, maxWidth - (if (signalTitle == null) 85.dp else 124.dp), 72)
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -111,7 +108,12 @@ fun AodScreen(
                 .offsetY(maxHeight * driftDy),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
+            if (signalTitle != null) {
+                val metric = reading.label.substringBeforeLast(" ")
+                Text(listOf(signalTitle, metric).filter { it.isNotBlank() }.joinToString(" · "),
+                    color = CodeColors.PowerLine, fontSize = 15.sp)
+            }
+            Row(gestures, verticalAlignment = Alignment.Bottom) {
                 // 系统默认字体：等宽字体的小数点两侧留白太宽
                 Text(
                     text = display,
@@ -127,7 +129,7 @@ fun AodScreen(
                     modifier = Modifier.padding(bottom = 12.dp, start = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
+                    if (signalTitle == null) Text(
                         text = if (charging) "+" else "-",
                         color = motionColor(if (charging) CodeColors.PowerLine else CodeColors.PowerLineDischargeBright),
                         fontSize = 15.sp,
@@ -135,7 +137,7 @@ fun AodScreen(
                         maxLines = 1,
                     )
                     Text(
-                        text = "W",
+                        text = reading.unit,
                         // W 与功率数字同色，只有 +/- 随状态变化
                         color = Color(0xFFEDEDED),
                         fontSize = 19.sp,
@@ -146,7 +148,7 @@ fun AodScreen(
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = timeText,
+                    text = if (reading.frozen) "已冻结 · $timeText" else timeText,
                     color = Color(0xFFBDBDBD),
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,

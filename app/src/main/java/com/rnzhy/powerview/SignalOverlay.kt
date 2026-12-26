@@ -6,9 +6,18 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
-import java.util.Locale
 
 internal data class SignalReading(val source: String, val number: String, val unit: String, val bars: Int)
+
+// 卡槽不能在 RSRP 缺测时悄悄换成宽带 RSSI。Wi-Fi 的主读数才是 RSSI。
+private val cellularPower = listOf("SS-RSRP dBm", "RSRP dBm", "CSI-RSRP dBm",
+    "GSM dBm", "WCDMA dBm", "信号 dBm")
+
+internal fun primarySignalMetric(tab: Int, values: Map<String, Double>): String? = when (tab) {
+    3 -> "速度 km/h"
+    2 -> "RSSI dBm"
+    else -> cellularPower.firstOrNull { it in values }
+}
 
 internal fun signalReading(frame: SignalFrame?, tab: Int): SignalReading {
     val radio = frame?.radios?.getOrNull(tab)
@@ -23,11 +32,10 @@ internal fun signalReading(frame: SignalFrame?, tab: Int): SignalReading {
             meters <= 50 -> 2
             else -> 1
         }
-        values["速度 km/h"]?.let { return SignalReading(source, it.metricText("速度 km/h"), "km/h", level) }
-        return SignalReading(source, meters?.let { String.format(Locale.US, "%.1f", it) } ?: "—", "m", level)
+        val speed = values["速度 km/h"]?.takeIf { it.isFinite() && it >= 0.0 }
+        return SignalReading(source, speed?.metricText("速度 km/h") ?: "—", "km/h", level)
     }
-    val dbm = listOf("SS-RSRP dBm", "RSRP dBm", "CSI-RSRP dBm", "RSSI dBm",
-        "GSM dBm", "WCDMA dBm", "信号 dBm").firstNotNullOfOrNull { values[it] }?.toInt()
+    val dbm = primarySignalMetric(tab, values)?.let { values[it] }?.toInt()
     // Approximate bars only. The displayed dBm is always the unmodified reading.
     val thresholds = if (tab == 2) listOf(-80, -70, -60) else listOf(-115, -105, -95)
     val bars = if (dbm == null) 0 else 1 + thresholds.count { dbm >= it }
@@ -52,11 +60,11 @@ internal class SignalBars : Drawable() {
 
     override fun draw(canvas: Canvas) {
         val step = bounds.width() / 4f
-        val h = bounds.height() * 0.88f
+        val h = bounds.height().toFloat()
+        val bottom = bounds.bottom.toFloat()
         for (i in 0..3) {
             paint.color = if (i < count) 0xFF80DCFF.toInt() else 0xFF818C98.toInt()
             val left = bounds.left + step * (i + 0.12f)
-            val bottom = bounds.top + h
             canvas.drawRoundRect(left, bottom - h * (i+1) / 4, left + step * 0.72f,
                 bottom, step * 0.15f, step * 0.15f, paint)
         }

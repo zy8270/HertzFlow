@@ -50,7 +50,7 @@ internal fun SatelliteSky(frame: SignalFrame?, tracking: Boolean, onToggle: (() 
     Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("GNSS 天空图", color = Color.White, fontSize = 14.sp)
+            Text("GNSS 实时天空图", color = Color.White, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
             if (onToggle != null) SignalAction(if (tracking) "关闭测速" else "开启测速", C.Type, onToggle)
         }

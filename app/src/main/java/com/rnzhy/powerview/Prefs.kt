@@ -80,15 +80,49 @@ enum class Metric(val label: String, val unit: String) {
     }
 }
 
-/** 采样频率。默认 1 秒，和系统电池广播的粒度对齐。 */
-enum class SampleRate(val intervalMs: Long, val label: String) {
-    FAST(500L, "0.5 秒"),
-    NORMAL(1_000L, "1 秒"),
-    SLOW(2_000L, "2 秒"),
-    POWER_SAVE(3_000L, "3 秒");
+/** 滑杆使用整数格，避免浮点秒数在保存和显示时产生误差。 */
+data class SampleRate(val tenths: Int) {
+    init { require(tenths in MIN..MAX) }
+
+    val intervalMs: Long get() = tenths * 100L
+    val label: String get() = "${tenths / 10}.${tenths % 10} 秒"
 
     companion object {
-        fun fromMs(ms: Long): SampleRate = entries.firstOrNull { it.intervalMs == ms } ?: NORMAL
+        const val MIN = 1
+        const val MAX = 30
+        val NORMAL = SampleRate(10)
+        val SLOW = SampleRate(20)
+
+        fun fromMs(ms: Long): SampleRate =
+            if (ms in 100L..3000L && ms % 100L == 0L) SampleRate((ms / 100L).toInt()) else NORMAL
+    }
+}
+
+data class SamplingRates(
+    val battery: SampleRate = SampleRate.NORMAL,
+    val plug: SampleRate = SampleRate.NORMAL,
+    val signal: SampleRate = SampleRate.SLOW,
+) {
+    fun save(write: (String, Long) -> Unit) {
+        write(BATTERY, battery.intervalMs)
+        write(PLUG, plug.intervalMs)
+        write(SIGNAL, signal.intervalMs)
+    }
+
+    companion object {
+        private const val BATTERY = "battery_sample_ms"
+        private const val PLUG = "plug_sample_ms"
+        private const val SIGNAL = "signal_sample_ms"
+
+        fun load(read: (String, Long) -> Long): SamplingRates {
+            // 旧档位仅控制电池和插座。信号一直按 2 秒采集。
+            val legacy = read("sample_rate_ms", SampleRate.NORMAL.intervalMs)
+            return SamplingRates(
+                SampleRate.fromMs(read(BATTERY, legacy)),
+                SampleRate.fromMs(read(PLUG, legacy)),
+                SampleRate.fromMs(read(SIGNAL, SampleRate.SLOW.intervalMs)),
+            )
+        }
     }
 }
 
@@ -138,8 +172,8 @@ data class AppSettings(
     /** 极致保活：前台服务 + WakeLock + JobScheduler + 心跳闹钟。 */
     val keepAlive: Boolean = true,
     val recordEnabled: Boolean = true,
-    /** 采样频率。 */
-    val sampleRate: SampleRate = SampleRate.NORMAL,
+    val rates: SamplingRates = SamplingRates(),
+    val panelOrders: Map<PanelPage, PanelOrder> = PanelPage.entries.associateWith { it.decode(null) },
     /** 首页是否显示调试日志面板。 */
     val showDebugPanel: Boolean = true,
     /** 列表视图的展示间隔：1 秒 = 每条都展示，其余按时间取整点抽样。 */
@@ -189,7 +223,6 @@ object Prefs {
     private const val KEY_METRICS = "chart_metrics"
     private const val KEY_KEEP_ALIVE = "keep_alive"
     private const val KEY_RECORD = "record_enabled"
-    private const val KEY_SAMPLE_RATE = "sample_rate_ms"
     private const val KEY_SHOW_DEBUG = "show_debug_panel"
     private const val KEY_LIST_INTERVAL = "list_interval_ms"
     private const val KEY_USER_STOPPED = "user_stopped"
@@ -260,7 +293,13 @@ object Prefs {
 
     fun setRecordEnabled(enabled: Boolean) = update { it.copy(recordEnabled = enabled) }
 
-    fun setSampleRate(rate: SampleRate) = update { it.copy(sampleRate = rate) }
+    fun setPanelOrder(page: PanelPage, order: PanelOrder) = update {
+        it.copy(panelOrders = it.panelOrders + (page to order))
+    }
+
+    fun setBatteryRate(rate: SampleRate) = update { it.copy(rates = it.rates.copy(battery = rate)) }
+    fun setPlugRate(rate: SampleRate) = update { it.copy(rates = it.rates.copy(plug = rate)) }
+    fun setSignalRate(rate: SampleRate) = update { it.copy(rates = it.rates.copy(signal = rate)) }
 
     fun setShowDebugPanel(show: Boolean) = update { it.copy(showDebugPanel = show) }
 
@@ -321,7 +360,8 @@ object Prefs {
             putStringSet(KEY_METRICS, next.metrics.map { it.name }.toSet())
             putBoolean(KEY_KEEP_ALIVE, next.keepAlive)
             putBoolean(KEY_RECORD, next.recordEnabled)
-            putLong(KEY_SAMPLE_RATE, next.sampleRate.intervalMs)
+            next.panelOrders.forEach { (page, order) -> putString(page.key, order.encode()) }
+            next.rates.save { key, ms -> putLong(key, ms) }
             putBoolean(KEY_SHOW_DEBUG, next.showDebugPanel)
             putLong(KEY_LIST_INTERVAL, next.listIntervalMs)
             putBoolean(KEY_USER_STOPPED, next.userStopped)
@@ -367,9 +407,8 @@ object Prefs {
             metrics = metrics,
             keepAlive = p.getBoolean(KEY_KEEP_ALIVE, true),
             recordEnabled = p.getBoolean(KEY_RECORD, true),
-            sampleRate = SampleRate.fromMs(
-                p.getLong(KEY_SAMPLE_RATE, SampleRate.NORMAL.intervalMs)
-            ),
+            rates = SamplingRates.load(p::getLong),
+            panelOrders = PanelPage.entries.associateWith { it.decode(p.getString(it.key, null)) },
             showDebugPanel = p.getBoolean(KEY_SHOW_DEBUG, true),
             userStopped = p.getBoolean(KEY_USER_STOPPED, false),
             miActiveDid = p.getString(KEY_MI_ACTIVE, "") ?: "",

@@ -201,10 +201,11 @@ class ChargingPowerService : Service() {
 
     private suspend fun samplingLoop() {
         while (scope.isActive) {
+            val start = SystemClock.elapsedRealtime()
             sampleOnce()
             // 固定用设置里的间隔（默认 1 秒）。不再按充电/放电区别对待，
             // 否则放电时实际间隔会翻倍，和设置里显示的数值对不上。
-            delay(Prefs.settings.value.sampleRate.intervalMs)
+            delay((Prefs.settings.value.rates.battery.intervalMs - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(1L))
         }
     }
 
@@ -271,7 +272,7 @@ class ChargingPowerService : Service() {
             combine(Prefs.settings, PowerState.appForeground, SignalService.recording) { s, foreground, recording ->
                 s.signalSelected && !foreground && !recording
             }.distinctUntilChanged().collectLatest { preview ->
-                if (preview) signalFrames(false, allowSpeed = false).collect { SignalService.latest.value = it }
+                if (preview) signalFrames(false, allowSpeed = false).collect { }
             }
         }
         scope.launch {

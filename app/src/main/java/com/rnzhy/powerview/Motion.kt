@@ -51,7 +51,7 @@ internal fun Modifier.enterPanel(key: Any? = Unit, distanceDp: Float = 5f): Modi
 internal fun powerTextSize(display: String, available: Dp, preferredSp: Int): TextUnit {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val digits = maxOf(3, display.substringBefore('.').length)
+    val digits = maxOf(3, display.substringBefore('.').length, display.length - 3)
     return remember(digits, available, preferredSp, density, measurer) {
         val width = measurer.measure(
             "8".repeat(digits) + ".88",

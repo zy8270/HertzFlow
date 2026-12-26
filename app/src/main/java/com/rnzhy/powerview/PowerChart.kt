@@ -130,6 +130,116 @@ sealed interface ChartGesture {
     data class Zoom(val windowMs: Long, val anchorShiftMs: Long) : ChartGesture
 }
 
+/** 电池、插座与信号图共用同一套手势判定。 */
+internal suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectChartGestures(
+    currentInteractive: Boolean,
+    currentLocked: Boolean,
+    windowMs: () -> Long,
+    maxWindowMs: Long = Prefs.MAX_WINDOW_MS,
+    showBubbleAt: (Float, Float) -> Unit,
+    clearInspection: () -> Unit,
+    currentOnGesture: (ChartGesture) -> Unit,
+) {
+    // 自己写手势循环：需要在"单指拖动 / 双指缩放 / 点击"之间切换，
+    // detectHorizontalDragGestures + detectTapGestures 两个检测器
+    // 互相抢事件，做不到"第二根手指落下就改成缩放"。
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        // 被别的页面盖住（登录页 / 账号页 / 抽屉 / 伪息屏）：
+        // 这些页面没铺满可点击区域，点空白处会穿透到这里。
+        // 此时既不弹气泡也不平移，只等手指抬起，事件不消费，
+        // 页面滚动仍然照常工作。
+        if (!currentInteractive) {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.changes.none { it.pressed }) break
+            }
+            return@awaitEachGesture
+        }
+        val downX = down.position.x
+        val downY = down.position.y
+        var lastX = downX
+        var totalDx = 0f
+        var totalDy = 0f
+        // 0 = 还没定向，1 = 横向（图表自己处理），2 = 竖向（让给页面滚动）
+        var axis = 0
+        // 双指缩放状态
+        var zooming = false
+        var lastSpan = 0f
+
+        // 锁定：按下即开始读数（气泡跟手），滑动只换取样的点
+        if (currentLocked) {
+            showBubbleAt(downX, downY)
+        }
+
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.filter { it.pressed }
+            if (pressed.isEmpty()) break
+
+            if (pressed.size >= 2) {
+                // 双指：捏合缩放窗口长度（锁定态忽略）
+                if (!currentLocked) {
+                    val span = (pressed[0].position - pressed[1].position).getDistance()
+                    if (!zooming) {
+                        zooming = true
+                        axis = 1
+                        lastSpan = span
+                        // 缩放前若有单击气泡，先收掉，避免气泡停在旧点上
+                        clearInspection()
+                    } else if (lastSpan > 1f) {
+                        val ratio = (span / lastSpan).coerceIn(0.5f, 2f)
+                        val next = (windowMs() / ratio).roundToLong()
+                            .coerceIn(Prefs.MIN_WINDOW_MS, maxWindowMs)
+                        if (next != windowMs()) {
+                            // 以窗口中心为锚点缩放，偏移按窗口变化的一半修正，
+                            // 否则一捏合窗口就整个跳回最新（看不到原来那段）
+                            val anchorShift = (windowMs() - next) / 2
+                            currentOnGesture(ChartGesture.Zoom(next, anchorShift))
+                        }
+                        lastSpan = span
+                    }
+                }
+                event.changes.forEach { it.consume() }
+                continue
+            }
+
+            val change = pressed.first()
+            val deltaX = change.position.x - lastX
+            lastX = change.position.x
+            totalDx += abs(deltaX)
+            totalDy += abs(change.position.y - change.previousPosition.y)
+
+            // 定向：曲线只吃横向手势，竖向滑动交给外层页面滚动，
+            // 否则手指想上下滚页面会被曲线吞掉。
+            if (axis == 0 && totalDx + totalDy > viewConfiguration.touchSlop) {
+                axis = if (totalDx >= totalDy) 1 else 2
+                if (!currentLocked || axis == 2) {
+                    clearInspection()
+                }
+            }
+            if (axis == 2) continue
+
+            if (currentLocked) {
+                // 锁定：横向滑动 = 移动读数点，不改变曲线
+                showBubbleAt(change.position.x, change.position.y)
+                change.consume()
+            } else if (!zooming && axis == 1) {
+                // 未锁定：横向拖动平移窗口
+                val w = size.width.toFloat().coerceAtLeast(1f)
+                val deltaMs = (deltaX / w * windowMs()).roundToLong()
+                if (deltaMs != 0L) currentOnGesture(ChartGesture.Pan(deltaMs))
+                change.consume()
+            }
+        }
+
+        // 松手：未锁定、没定向/纯点击 = 单击读数
+        if (!currentLocked && axis == 0 && !zooming) {
+            showBubbleAt(downX, downY)
+        }
+    }
+}
+
 /**
  * 多指标曲线。
  *
@@ -334,106 +444,12 @@ internal fun PowerChart(
                             currentOnInspect(hit)
                         }
 
-                        // 自己写手势循环：需要在"单指拖动 / 双指缩放 / 点击"之间切换，
-                        // detectHorizontalDragGestures + detectTapGestures 两个检测器
-                        // 互相抢事件，做不到"第二根手指落下就改成缩放"。
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            // 被别的页面盖住（登录页 / 账号页 / 抽屉 / 伪息屏）：
-                            // 这些页面没铺满可点击区域，点空白处会穿透到这里。
-                            // 此时既不弹气泡也不平移，只等手指抬起，事件不消费，
-                            // 页面滚动仍然照常工作。
-                            if (!currentInteractive) {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    if (event.changes.none { it.pressed }) break
-                                }
-                                return@awaitEachGesture
-                            }
-                            val downX = down.position.x
-                            val downY = down.position.y
-                            var lastX = downX
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            // 0 = 还没定向，1 = 横向（图表自己处理），2 = 竖向（让给页面滚动）
-                            var axis = 0
-                            // 双指缩放状态
-                            var zooming = false
-                            var lastSpan = 0f
-
-                            // 锁定：按下即开始读数（气泡跟手），滑动只换取样的点
-                            if (currentLocked) {
-                                showBubbleAt(downX, downY)
-                            }
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val pressed = event.changes.filter { it.pressed }
-                                if (pressed.isEmpty()) break
-
-                                if (pressed.size >= 2) {
-                                    // 双指：捏合缩放窗口长度（锁定态忽略）
-                                    if (!currentLocked) {
-                                        val span = (pressed[0].position - pressed[1].position).getDistance()
-                                        if (!zooming) {
-                                            zooming = true
-                                            axis = 1
-                                            lastSpan = span
-                                            // 缩放前若有单击气泡，先收掉，避免气泡停在旧点上
-                                            bubble = null
-                                            currentOnInspect(null)
-                                        } else if (lastSpan > 1f) {
-                                            val ratio = (span / lastSpan).coerceIn(0.5f, 2f)
-                                            val next = (currentWindowMs / ratio).roundToLong()
-                                                .coerceIn(Prefs.MIN_WINDOW_MS, Prefs.MAX_WINDOW_MS)
-                                            if (next != currentWindowMs) {
-                                                // 以窗口中心为锚点缩放，偏移按窗口变化的一半修正，
-                                                // 否则一捏合窗口就整个跳回最新（看不到原来那段）
-                                                val anchorShift = (currentWindowMs - next) / 2
-                                                currentOnGesture(ChartGesture.Zoom(next, anchorShift))
-                                            }
-                                            lastSpan = span
-                                        }
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                    continue
-                                }
-
-                                val change = pressed.first()
-                                val deltaX = change.position.x - lastX
-                                lastX = change.position.x
-                                totalDx += abs(deltaX)
-                                totalDy += abs(change.position.y - change.previousPosition.y)
-
-                                // 定向：曲线只吃横向手势，竖向滑动交给外层页面滚动，
-                                // 否则手指想上下滚页面会被曲线吞掉。
-                                if (axis == 0 && totalDx + totalDy > viewConfiguration.touchSlop) {
-                                    axis = if (totalDx >= totalDy) 1 else 2
-                                    if (!currentLocked || axis == 2) {
-                                        bubble = null
-                                        currentOnInspect(null)
-                                    }
-                                }
-                                if (axis == 2) continue
-
-                                if (currentLocked) {
-                                    // 锁定：横向滑动 = 移动读数点，不改变曲线
-                                    showBubbleAt(change.position.x, change.position.y)
-                                    change.consume()
-                                } else if (!zooming && axis == 1) {
-                                    // 未锁定：横向拖动平移窗口
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    val deltaMs = (deltaX / w * currentWindowMs).roundToLong()
-                                    if (deltaMs != 0L) currentOnGesture(ChartGesture.Pan(deltaMs))
-                                    change.consume()
-                                }
-                            }
-
-                            // 松手：未锁定、没定向/纯点击 = 单击读数
-                            if (!currentLocked && axis == 0 && !zooming) {
-                                showBubbleAt(downX, downY)
-                            }
-                        }
+                        detectChartGestures(
+                            currentInteractive, currentLocked, { currentWindowMs },
+                            showBubbleAt = ::showBubbleAt,
+                            clearInspection = { bubble = null; currentOnInspect(null) },
+                            currentOnGesture = { currentOnGesture(it) },
+                        )
                     },
             ) {
                 Canvas(Modifier.fillMaxWidth().height(resolvedHeight)) {
@@ -907,7 +923,7 @@ private fun formatAxisTick(value: Float): String {
 }
 
 /** 指标按钮上的数值文字。 */
-private fun formatValue(value: Float, metric: Metric): String = when (metric) {
+internal fun formatValue(value: Float, metric: Metric): String = when (metric) {
     Metric.POWER -> String.format(Locale.US, "%.2f", value)
     Metric.LEVEL -> String.format(Locale.US, "%.0f", value)
     Metric.VOLTAGE -> String.format(Locale.US, "%.2f", value)

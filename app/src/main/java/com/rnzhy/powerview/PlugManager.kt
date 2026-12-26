@@ -1,6 +1,7 @@
 package com.rnzhy.powerview
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -141,7 +142,7 @@ object PlugManager {
 
     private suspend fun samplerLoop() {
         while (scope.isActive) {
-            val started = System.currentTimeMillis()
+            val started = SystemClock.elapsedRealtime()
             for (device in _devices.value) {
                 if (!scope.isActive) break
                 // 用户关掉了这台设备的记录：**完全不发网络请求**（省电的关键），
@@ -152,13 +153,13 @@ object PlugManager {
                 // 永远停在最后一帧（界面和通知栏都变成 `--`），只能杀进程恢复。
                 runCatching { sampleOnce(device) }
             }
-            val interval = Prefs.settings.value.sampleRate.intervalMs
-            val elapsed = System.currentTimeMillis() - started
+            val interval = Prefs.settings.value.rates.plug.intervalMs
+            val elapsed = SystemClock.elapsedRealtime() - started
             // 全关时不要把循环退化成 100ms 空转
             val sleep = if (_devices.value.none { Prefs.isPlugRecording(it.did) }) {
                 interval.coerceAtLeast(1_000L)
             } else {
-                (interval - elapsed).coerceAtLeast(100)
+                (interval - elapsed).coerceAtLeast(1L)
             }
             delay(sleep)
         }

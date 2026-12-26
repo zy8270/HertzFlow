@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -62,6 +63,8 @@ internal class PowerOverlayView @JvmOverloads constructor(
     private var gapPx = 0f
     private var baseline = 0f
     private var signBaseline = 0f
+    private var barsTop = 0
+    private var barsBottom = 0
     var windowWidth = 0
         private set
     var windowHeight = 0
@@ -85,6 +88,16 @@ internal class PowerOverlayView @JvmOverloads constructor(
         val line = unit.descent() - unit.ascent()
         baseline = 2f * dp + maxOf(-number.ascent(), line - unit.ascent())
         signBaseline = baseline - line
+        // 图标按真实字形对齐。固定参考数字，避免读数改变时图标上下抖动。
+        val ink = Rect()
+        number.getTextBounds("0", 0, 1, ink)
+        val digitTop = baseline + ink.top
+        fun unitTop(label: String): Float {
+            unit.getTextBounds(label, 0, label.length, ink)
+            return baseline + ink.top
+        }
+        barsBottom = (minOf(unitTop("dBm"), unitTop("km/h")) - unit.textSize * 0.18f).roundToInt()
+        barsTop = minOf(digitTop - unit.textSize * 0.07f, barsBottom - unit.textSize * 0.56f).roundToInt()
         updateWidth()
         windowHeight = ceil(baseline + maxOf(number.descent(), unit.descent()) + 2f * dp).toInt()
         background = GradientDrawable().apply {
@@ -138,8 +151,8 @@ internal class PowerOverlayView @JvmOverloads constructor(
         if (signal != null) {
             val half = unit.textSize * 0.8f
             signalBars.count = signal.bars
-            signalBars.setBounds((unitCenter - half).roundToInt(), (signBaseline - unit.textSize).roundToInt(),
-                (unitCenter + half).roundToInt(), signBaseline.roundToInt())
+            signalBars.setBounds((unitCenter - half).roundToInt(), barsTop,
+                (unitCenter + half).roundToInt(), barsBottom)
             signalBars.draw(canvas)
         } else {
             unit.color = if (reading.charging) 0xFF6FD3FF.toInt() else 0xFFFF5252.toInt()

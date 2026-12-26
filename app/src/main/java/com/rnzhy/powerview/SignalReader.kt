@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.location.*
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities.*
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build.VERSION.SDK_INT
 import android.os.Bundle
@@ -16,22 +17,23 @@ import android.os.SystemClock
 import android.telephony.*
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import java.util.concurrent.ConcurrentHashMap
 
 internal data class Radio(
     val name: String,
     val status: String,
     val details: String = "",
     val values: Map<String, Double> = emptyMap(),
+    val cells: List<CellRow> = emptyList(),
 )
 internal data class SkyPoint(val system: Int, val id: Int, val azimuth: Float,
     val elevation: Float, val strength: Float, val used: Boolean)
 
 // Only counts go to disk. The current sky plot uses the latest GNSS callback.
 internal data class SignalFrame(val time: Long, val network: String, val radios: List<Radio>,
-    val sky: List<SkyPoint> = emptyList())
+    val sky: List<SkyPoint> = emptyList(), val segment: Long = 0L)
 
 internal fun speedKmh(mps: Float): Double? =
     if (mps.isFinite() && mps >= 0f) mps * 3.6 else null
@@ -84,23 +86,55 @@ private fun CellInfo.role() = when {
     else -> "邻区"
 }
 
-private fun CellInfo.describeCell(): String {
-    val info = when {
-        SDK_INT >= 29 && this is CellInfoNr -> (cellIdentity as CellIdentityNr).run {
-            val band = if (SDK_INT >= 30) bands.joinToString("/") { "n$it" } else ""
-            val ci = nci.takeUnless { it == Long.MAX_VALUE } ?: "—"
-            "NR $band  PCI ${pci.id()}  TAC ${tac.id()}\nNCI $ci  NR-ARFCN ${nrarfcn.id()}"
+internal fun nrMHz(channel: Int): Double? = when (channel) {
+    // 3GPP TS 38.104 Table 5.4.2.1-1
+    in 0..599999 -> channel * 5 / 1000.0
+    in 600000..2016666 -> (3000000 + (channel - 600000) * 15) / 1000.0
+    in 2016667..3279165 -> (24250080 + (channel - 2016667) * 60) / 1000.0
+    else -> null
+}
+
+internal data class CellRow(
+    val role: String, val rat: String, val band: String, val channel: String,
+    val pci: String, val tac: String, val ci: String, val power: String,
+    val quality: String, val sinr: String,
+) {
+    val frequency get() = if (rat == "NR") channel.toIntOrNull()?.let(::nrMHz) else null
+    fun fields() = listOf(role, rat, band, channel, pci, tac, ci, power, quality, sinr)
+}
+
+private fun CellInfo.row(): CellRow {
+    val role = role()
+    return when {
+        SDK_INT >= 29 && this is CellInfoNr -> {
+            val s = cellSignalStrength as CellSignalStrengthNr
+            (cellIdentity as CellIdentityNr).run {
+                val band = if (SDK_INT >= 30) bands.joinToString("/") else ""
+                CellRow(role, "NR", band.ifBlank { "—" }, nrarfcn.id(), pci.id(), tac.id(),
+                    nci.takeUnless { it == Long.MAX_VALUE }?.toString() ?: "—",
+                    s.ssRsrp.id(), s.ssRsrq.id(), s.ssSinr.id())
+            }
         }
-        this is CellInfoLte -> cellIdentity.run {
-            val band = if (SDK_INT >= 30) bands.joinToString("/") { "B$it" } else ""
-            "LTE $band  PCI ${pci.id()}  TAC ${tac.id()}\nECI ${ci.id()}  EARFCN ${earfcn.id()}"
+        this is CellInfoLte -> {
+            val s = cellSignalStrength
+            cellIdentity.run {
+                val band = if (SDK_INT >= 30) bands.joinToString("/") else ""
+                CellRow(role, "LTE", band.ifBlank { "—" }, earfcn.id(), pci.id(), tac.id(), ci.id(),
+                    (if (SDK_INT >= 26) s.rsrp else s.dbm).id(),
+                    if (SDK_INT >= 26) s.rsrq.id() else "—",
+                    if (SDK_INT >= 26) s.rssnr.validSignal()?.let {
+                        (it / if (SDK_INT >= 30) 1.0 else 10.0).display()
+                    } ?: "—" else "—")
+            }
         }
-        this is CellInfoGsm -> cellIdentity.run { "GSM  CID ${cid.id()}  LAC ${lac.id()}" }
-        this is CellInfoWcdma -> cellIdentity.run { "WCDMA  CID ${cid.id()}  PSC ${psc.id()}" }
-        else -> javaClass.simpleName.removePrefix("CellInfo")
+        this is CellInfoGsm -> cellIdentity.run {
+            CellRow(role, "GSM", "—", arfcn.id(), bsic.id(), lac.id(), cid.id(), cellSignalStrength.dbm.id(), "—", "—")
+        }
+        this is CellInfoWcdma -> cellIdentity.run {
+            CellRow(role, "WCDMA", "—", uarfcn.id(), psc.id(), lac.id(), cid.id(), cellSignalStrength.dbm.id(), "—", "—")
+        }
+        else -> CellRow(role, javaClass.simpleName.removePrefix("CellInfo"), "—", "—", "—", "—", "—", "—", "—", "—")
     }
-    val dbm = if (SDK_INT >= 29) cellSignalStrength.dbm.validSignal() else null
-    return "${role()}  $info" + (dbm?.let { "  $it dBm" } ?: "")
 }
 
 private fun TelephonyManager.networkLabel() = when (dataNetworkType) {
@@ -123,6 +157,21 @@ internal fun wifiChannel(mhz: Int): Int? = when {
     else -> null
 }
 
+internal fun WifiInfo.asRadio(): Radio {
+    val name = ssid?.removeSurrounding("\"")?.takeUnless { it.isBlank() || it == "<unknown ssid>" } ?: "名称受限"
+    val ap = bssid?.takeUnless { it == "02:00:00:00:00:00" } ?: "—"
+    val channel = wifiChannel(frequency)?.let { " · 信道 $it" }.orEmpty()
+    return Radio("Wi-Fi", name, "BSSID  $ap$channel", buildMap {
+        if (rssi in -126..0) put("RSSI dBm", rssi.toDouble())
+        if (frequency > 0) put("频率 MHz", frequency.toDouble())
+        if (linkSpeed > 0) put("链路 Mbps", linkSpeed.toDouble())
+        if (SDK_INT >= 29) {
+            if (rxLinkSpeedMbps > 0) put("接收 Mbps", rxLinkSpeedMbps.toDouble())
+            if (txLinkSpeedMbps > 0) put("发送 Mbps", txLinkSpeedMbps.toDouble())
+        }
+    })
+}
+
 private class SignalReader(private val app: Context) : LocationListener {
     private val location = app.getSystemService(LocationManager::class.java)
     @Volatile private var fix: Location? = null
@@ -138,8 +187,56 @@ private class SignalReader(private val app: Context) : LocationListener {
             observation = SystemClock.elapsedRealtime() to points
         }
     }
-    private val cells = ConcurrentHashMap<Int, List<CellInfo>>()
+    private data class Update(val id: Int, val cells: List<CellInfo>?)
+    private val updates = Channel<Update>(Channel.BUFFERED)
+    private val cells = mutableMapOf<Int, List<CellInfo>>()
     private val requested = mutableMapOf<Int, Long>()
+    private val listeners = mutableMapOf<Int, Pair<TelephonyManager, PhoneStateListener>>()
+    private var registeredIds = emptySet<Int>()
+    private var listenForCells = false
+
+    // PhoneStateListener 必须在有 Looper 的线程构造。监听和缓存都按订阅隔离。
+    private suspend fun listen(subs: List<SubscriptionInfo>, fine: Boolean) {
+        val ids = subs.map { it.subscriptionId }.toSet()
+        if (ids == registeredIds && fine == listenForCells) return
+        withContext(Dispatchers.Main.immediate) {
+            for ((tm, listener) in listeners.values) {
+                runCatching { tm.listen(listener, PhoneStateListener.LISTEN_NONE) }
+            }
+            listeners.clear()
+            cells.clear()
+            requested.clear()
+            registeredIds = ids
+            listenForCells = fine
+            for (id in ids) runCatching {
+                val tm = requireNotNull(app.getSystemService(TelephonyManager::class.java))
+                    .createForSubscriptionId(id)
+                val listener = object : PhoneStateListener() {
+                    override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
+                        updates.trySend(Update(id, null))
+                    }
+                    override fun onCellInfoChanged(info: MutableList<CellInfo>?) {
+                        if (info != null) updates.trySend(Update(id, info.toList()))
+                    }
+                }
+                val events = PhoneStateListener.LISTEN_SIGNAL_STRENGTHS or
+                    (if (fine) PhoneStateListener.LISTEN_CELL_INFO else 0)
+                tm.listen(listener, events)
+                listeners[id] = tm to listener
+            }
+        }
+    }
+
+    suspend fun awaitUpdate(timeoutMs: Long) {
+        val event = withTimeoutOrNull(timeoutMs) { updates.receive() } ?: return
+        if (listenForCells && event.cells != null) cells[event.id] = event.cells
+    }
+
+    suspend fun close() {
+        updates.close()
+        track(0L)
+        withContext(NonCancellable) { listen(emptyList(), false) }
+    }
 
     override fun onLocationChanged(value: Location) {
         if (value.provider == LocationManager.GPS_PROVIDER) gpsFix = value
@@ -150,13 +247,13 @@ private class SignalReader(private val app: Context) : LocationListener {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
-    private var tracking = false
-    fun track(enabled: Boolean) {
-        if (enabled == tracking) return
-        if (enabled) {
-            runCatching { location?.registerGnssStatusCallback(satellites, android.os.Handler(Looper.getMainLooper())) }
+    private var trackingMs = 0L
+    fun track(intervalMs: Long) {
+        if (intervalMs == trackingMs) return
+        if (intervalMs > 0L) {
+            if (trackingMs == 0L) runCatching { location?.registerGnssStatusCallback(satellites, android.os.Handler(Looper.getMainLooper())) }
             for (provider in listOf("gps", "network")) runCatching {
-                location?.requestLocationUpdates(provider, 2000L, 0f, this, Looper.getMainLooper())
+                location?.requestLocationUpdates(provider, intervalMs, 0f, this, Looper.getMainLooper())
             }
         } else {
             runCatching { location?.removeUpdates(this) }
@@ -165,7 +262,7 @@ private class SignalReader(private val app: Context) : LocationListener {
             gpsFix = null
             fix = null
         }
-        tracking = enabled
+        trackingMs = intervalMs
     }
 
     private fun position(coordinates: Boolean, sky: List<SkyPoint>, observed: Boolean): Radio {
@@ -195,19 +292,9 @@ private class SignalReader(private val app: Context) : LocationListener {
         val w = app.getSystemService(WifiManager::class.java)
         if (w?.isWifiEnabled != true) return Radio("Wi-Fi", "未开启")
         val i = w.connectionInfo ?: return Radio("Wi-Fi", "未连接")
-        if (i.rssi !in -126..0) return Radio("Wi-Fi", "未连接或信息受限")
-        val ssid = i.ssid?.takeUnless { it == "<unknown ssid>" } ?: "名称受限"
-        val bssid = i.bssid?.takeUnless { it == "02:00:00:00:00:00" } ?: "—"
-        val channel = wifiChannel(i.frequency)?.let { " · 信道 $it" }.orEmpty()
-        return Radio("Wi-Fi", ssid, "BSSID  $bssid$channel", buildMap {
-            put("RSSI dBm", i.rssi.toDouble())
-            if (i.frequency > 0) put("频率 MHz", i.frequency.toDouble())
-            if (i.linkSpeed > 0) put("链路 Mbps", i.linkSpeed.toDouble())
-            if (SDK_INT >= 29) {
-                if (i.rxLinkSpeedMbps > 0) put("接收 Mbps", i.rxLinkSpeedMbps.toDouble())
-                if (i.txLinkSpeedMbps > 0) put("发送 Mbps", i.txLinkSpeedMbps.toDouble())
-            }
-        })
+        if (i.supplicantState != android.net.wifi.SupplicantState.COMPLETED && i.rssi !in -126..0)
+            return Radio("Wi-Fi", "未连接")
+        return i.asRadio()
     }
 
     private fun network(): String {
@@ -243,22 +330,28 @@ private class SignalReader(private val app: Context) : LocationListener {
         }
         val now = SystemClock.elapsedRealtime()
         // allCellInfo aggregates subscriptions. Only use it on single-SIM devices.
-        if (fine && SDK_INT >= 29 && now - (requested[id] ?: -5000L) >= 5000) {
+        if (fine && SDK_INT >= 29 && now - (requested[id] ?: -1000L) >= 1000) {
             requested[id] = now
             runCatching {
                 tm.requestCellInfoUpdate({ it.run() }, object : TelephonyManager.CellInfoCallback() {
-                    override fun onCellInfo(list: MutableList<CellInfo>) { cells[id] = list.toList() }
+                    override fun onCellInfo(list: MutableList<CellInfo>) { updates.trySend(Update(id, list.toList())) }
                 })
             }
         }
-        val raw = if (!fine) emptyList() else cells[id]
-            ?: if (single) runCatching { tm.allCellInfo }.getOrNull().orEmpty() else emptyList()
-        val fresh = raw.filter { now - it.timeStamp / 1000000L in -1000..30000 }
-            .sortedBy { it.role() == "邻区" }
+        // 单卡可直接读取系统最新小区快照。双卡只使用该订阅自己的回调。
+        val cached = if (fine) cells[id].orEmpty() else emptyList()
+        val system = if (fine && single) runCatching { tm.allCellInfo }.getOrNull().orEmpty() else emptyList()
+        fun List<CellInfo>.servingTime() = filter { it.role() != "邻区" }.maxOfOrNull { it.timeStamp } ?: -1L
+        val raw = if (system.isNotEmpty() && system.servingTime() >= cached.servingTime()) system else cached
+        val fresh = raw.filter { now - it.timeStamp / 1_000_000L in -1000..6000 }
+            .sortedBy { when (it.role()) {
+                "主服务" -> 0
+                "已注册" -> 1
+                "辅服务" -> 2
+                else -> 3
+            } }
         val values = linkedMapOf<String, Double>()
-        if (SDK_INT >= 29) {
-            runCatching { tm.signalStrength?.cellSignalStrengths }.getOrNull()?.forEach { values.strength(it) }
-        }
+        // strength 使用 putIfAbsent，先写近期服务小区，综合信号只补缺项。
         fresh.filter { it.role() != "邻区" }.forEach {
             when {
                 SDK_INT >= 29 -> values.strength(it.cellSignalStrength)
@@ -267,28 +360,34 @@ private class SignalReader(private val app: Context) : LocationListener {
                 it is CellInfoWcdma -> values.strength(it.cellSignalStrength)
             }
         }
+        if (SDK_INT >= 29) {
+            runCatching { tm.signalStrength?.cellSignalStrengths }.getOrNull()?.forEach { values.strength(it) }
+        }
         val carrier = tm.networkOperatorName.ifBlank { sub.carrierName.toString() }
         val default = if (id == SubscriptionManager.getDefaultDataSubscriptionId()) " · 默认数据卡" else ""
         val roaming = if (tm.isNetworkRoaming) " · 漫游" else ""
-        val details = "${tm.networkOperator}  $service · 数据$data$roaming$default\n" +
-            fresh.joinToString("\n") { it.describeCell() }.ifBlank {
-                if (!fine) "查看小区需精确位置权限并开启系统定位" else "暂无可归属此卡的近期小区数据"
-            }
+        val rows = fresh.mapNotNull { runCatching { it.row() }.getOrNull() }
+        val details = "${tm.networkOperator}  $service · 数据$data$roaming$default" + when {
+            !fine -> "\n查看小区需精确位置权限并开启系统定位"
+            rows.isEmpty() -> "\n暂无可归属此卡的近期小区数据"
+            else -> ""
+        }
         val rat = runCatching { tm.networkLabel() }.getOrDefault("制式未知")
         val nr = if (rat.contains("LTE") && values.keys.any { it.startsWith("SS-") }) " · 检出 NR" else ""
-        return Radio("卡${sub.simSlotIndex + 1}", "$carrier · $rat$nr", details, values)
+        return Radio("卡${sub.simSlotIndex + 1}", "$carrier · $rat$nr", details, values, rows)
     }
 
-    fun read(gps: Boolean, speed: Boolean): SignalFrame {
+    suspend fun read(gps: Boolean, speed: Boolean, intervalMs: Long): SignalFrame {
         val fine = app.allowed(ACCESS_FINE_LOCATION) && app.locationOn()
         val locating = gps || speed
-        track(locating && fine)
-        val observed = observation?.takeIf { tracking && SystemClock.elapsedRealtime() - it.first < 8000 }
+        track(if (locating && fine) intervalMs else 0L)
+        val observed = observation?.takeIf { trackingMs > 0L && SystemClock.elapsedRealtime() - it.first < 8000 }
         val sky = observed?.second.orEmpty()
         val phone = app.allowed(READ_PHONE_STATE)
         val subs = if (phone) runCatching {
             app.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList
         }.getOrNull().orEmpty() else emptyList()
+        listen(subs, fine)
         val radios = (0..1).map { slotIndex ->
             val sub = subs.find { it.simSlotIndex == slotIndex }
             when {
@@ -310,11 +409,24 @@ private class SignalReader(private val app: Context) : LocationListener {
 internal fun Context.signalFrames(gps: Boolean, allowSpeed: Boolean = true) = flow {
     val reader = SignalReader(applicationContext)
     try {
-        while (true) {
-            emit(reader.read(gps, allowSpeed && SignalService.measureSpeed.value))
-            delay(2000)
+        var next = 0L
+        val dips = SignalDips()
+        while (currentCoroutineContext().isActive) {
+            val start = SystemClock.elapsedRealtime()
+            val interval = Prefs.settings.value.rates.signal.intervalMs
+            val frame = reader.read(gps, allowSpeed && SignalService.measureSpeed.value, interval)
+            // 实时值不经过文件写入和定时采样队列。
+            SignalService.latest.value = frame
+            if (start >= next) {
+                next = start + interval
+                dips.finish(frame).forEach { emit(it) }
+                emit(frame)
+            } else {
+                dips.observe(frame)
+            }
+            reader.awaitUpdate(next - SystemClock.elapsedRealtime())
         }
     } finally {
-        reader.track(false)
+        reader.close()
     }
 }.flowOn(Dispatchers.IO)

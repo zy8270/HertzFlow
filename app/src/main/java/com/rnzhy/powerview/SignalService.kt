@@ -20,7 +20,9 @@ internal fun Long.signalTime(pattern: String = "HH:mm:ss") =
 
 internal fun SignalFrame.encode() = JSONArray().put(time).put(network).apply {
     radios.forEach {
-        put(JSONArray().put(it.name).put(it.status).put(it.details).put(JSONObject(it.values)))
+        val radio = JSONArray().put(it.name).put(it.status).put(it.details).put(JSONObject(it.values))
+        if (it.cells.isNotEmpty()) radio.put(JSONArray(it.cells.map { cell -> JSONArray(cell.fields()) }))
+        put(radio)
     }
 }.toString()
 
@@ -30,12 +32,19 @@ internal fun decodeSignal(line: String): SignalFrame {
         val radio = row.getJSONArray(it)
         val metrics = radio.getJSONObject(3)
         Radio(radio.getString(0), radio.getString(1), radio.getString(2),
-            metrics.keys().asSequence().associateWith { key -> metrics.getDouble(key) })
+            metrics.keys().asSequence().associateWith { key -> metrics.getDouble(key) },
+            radio.optJSONArray(4)?.let { cells ->
+                List(cells.length()) { j ->
+                    val c = cells.getJSONArray(j)
+                    CellRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
+                        c.getString(5), c.getString(6), c.getString(7), c.getString(8), c.getString(9))
+                }
+            }.orEmpty())
     })
 }
 
 // A killed process may leave an incomplete final line.
-private fun File.frames(consume: (SignalFrame) -> Unit) = useLines { lines ->
+internal fun File.frames(consume: (SignalFrame) -> Unit) = useLines { lines ->
     lines.forEach { line -> runCatching { decodeSignal(line) }.getOrNull()?.let(consume) }
 }
 
@@ -43,13 +52,35 @@ internal fun File.history(): List<SignalFrame> {
     val result = mutableListOf<SignalFrame>()
     var count = 0
     forEachLine { count++ }
-    val stride = (count + 1199) / 1200
-    var index = 0
-    var last: SignalFrame? = null
-    frames {
-        if (index++ % stride.coerceAtLeast(1) == 0) result.add(it)
-        last = it
+    // 每组保留首帧与两张卡的最低点，避免等距抽样丢掉短时衰落。
+    val stride = if (count <= 1200) 1 else (count + 399) / 400
+    var first: SignalFrame? = null
+    val weakest = arrayOfNulls<SignalFrame>(2)
+    val power = DoubleArray(2) { Double.POSITIVE_INFINITY }
+    fun flush() {
+        first?.let { start ->
+            result.addAll((listOf(start) + weakest.filterNotNull()).distinctBy { it.time }.sortedBy { it.time })
+        }
+        first = null
+        weakest.fill(null)
+        power.fill(Double.POSITIVE_INFINITY)
     }
+    var last: SignalFrame? = null
+    var index = 0
+    frames { sample ->
+        if (first == null) first = sample
+        for (slot in 0..1) {
+            val values = sample.radios.getOrNull(slot)?.values ?: continue
+            val value = values[primarySignalMetric(slot, values)] ?: continue
+            if (value < power[slot]) {
+                weakest[slot] = sample
+                power[slot] = value
+            }
+        }
+        if (++index % stride == 0) flush()
+        last = sample
+    }
+    flush()
     last?.let { if (result.lastOrNull() !== it) result.add(it) }
     return result
 }
@@ -73,7 +104,7 @@ internal fun Context.exportSignals(file: File, uri: Uri) {
         file.frames { frame ->
             val time = frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS")
             frame.radios.forEach { r ->
-                row(listOf(time, frame.time.toString(), frame.network, r.name, r.status, r.details) +
+                row(listOf(time, frame.time.toString(), frame.network, r.name, r.status, r.fullDetails()) +
                     keys.map { r.values[it]?.toString().orEmpty() })
             }
         }
@@ -137,7 +168,7 @@ class SignalService : Service() {
             startForeground(7342, NotificationCompat.Builder(this, channel)
                 .setSmallIcon(R.drawable.ic_stat_power)
                 .setContentTitle("信号采集中" + if (coordinates) " · 含定位坐标" else "")
-                .setContentText("卡1 · 卡2 · Wi-Fi   每 2 秒记录一次")
+                .setContentText("卡1 · 卡2 · Wi-Fi · 正在记录信号")
                 .setContentIntent(open).setOngoing(true)
                 .addAction(0, "停止记录", stop).build())
         } catch (_: Exception) {
@@ -159,8 +190,7 @@ class SignalService : Service() {
                         writer.write(it.encode())
                         writer.newLine()
                         writer.flush()
-                        latest.value = it
-                        recent.value = (recent.value + it).takeLast(900)
+                        recent.value = (recent.value + it.copy(segment = startedAt)).takeLast(900)
                     }
                 }
             } catch (e: CancellationException) {

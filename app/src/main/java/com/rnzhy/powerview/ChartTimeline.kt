@@ -78,3 +78,12 @@ internal inline fun forEachChartRun(
 
 internal fun maxHistoryOffset(now: Long, oldest: Long?, durationMs: Long): Long =
     if (oldest == null) 0L else (now - oldest - durationMs).coerceAtLeast(0L)
+
+/** 平移按每次手势增量累加。缩放在实时贴右，在历史保持中心时间。 */
+internal fun ChartGesture.nextOffset(offsetMs: Long, limitMs: Long): Long {
+    val delta = when (this) {
+        is ChartGesture.Pan -> deltaMs
+        is ChartGesture.Zoom -> if (offsetMs == 0L) 0L else anchorShiftMs
+    }
+    return (offsetMs + delta).coerceIn(0L, limitMs)
+}

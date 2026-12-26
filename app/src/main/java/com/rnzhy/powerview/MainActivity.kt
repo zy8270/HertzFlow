@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         Prefs.init(this)
-        if (savedInstanceState == null && intent.action == "openSignal") Prefs.selectSignal()
+        if (savedInstanceState == null) Prefs.selectSignal()
         PowerRecorder.init(this)
         MiAccount.init(this)
         PlugManager.init(this)
@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             PowerViewTheme {
                 var aodMode by remember { mutableStateOf(false) }
+                var signalDisplay by remember { mutableStateOf<androidx.compose.runtime.State<SignalReadout>?>(null) }
                 // 小米账号 / 插座管理全屏页（左上角小人图标进入）
                 var accountOpen by remember { mutableStateOf(false) }
                 val view = LocalView.current
@@ -123,7 +124,7 @@ class MainActivity : ComponentActivity() {
                         .background(CodeColors.Background)
                 ) {
                     PowerScreen(
-                        onEnterAod = { aodMode = true },
+                        onEnterAod = { signalDisplay = it; aodMode = true },
                         onOpenAccount = { accountOpen = true },
                         // 伪息屏 / 账号页盖住首页时，首页曲线必须停止响应：
                         // 这两页没铺满可点击区域，点空白处会穿透到曲线弹出读数气泡，
@@ -136,28 +137,43 @@ class MainActivity : ComponentActivity() {
                         enter = fadeIn(tween(PANEL_MS)),
                         exit = fadeOut(tween(CONTROL_MS)),
                     ) {
-                        // 仅在伪息屏可见时订阅，不能把手机功率当成离线插座的数据。
-                        val liveInfo by PowerState.info.collectAsState()
-                        val settings by Prefs.settings.collectAsState()
-                        val plugs by PlugManager.live.collectAsState()
-                        val devices by PlugManager.devices.collectAsState()
-                        val did = devices.firstOrNull { it.did == settings.miActiveDid }?.did
-                        val reading = plugs[did]?.reading?.displayPowerW()
-                        val last by androidx.compose.runtime.produceState<Float?>(null, did, reading == null) {
-                            value = if (did != null && reading == null) {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    PlugManager.recorder(did).lastSample()?.rawPowerW
-                                }
-                            } else null
+                        val signal = signalDisplay?.value
+                        if (signal != null) {
+                            signal.Show({ aodMode = false }, fullscreen = true) { value, gestures ->
+                                AodScreen(value, gestures, 0, { aodMode = false }, charging = false,
+                                    hideBattery = true, signalTitle = signal.title)
+                            }
+                        } else {
+                            // 仅在伪息屏可见时订阅，不能把手机功率当成离线插座的数据。
+                            val liveInfo by PowerState.info.collectAsState()
+                            val settings by Prefs.settings.collectAsState()
+                            val plugs by PlugManager.live.collectAsState()
+                            val devices by PlugManager.devices.collectAsState()
+                            val did = devices.firstOrNull { it.did == settings.miActiveDid }?.did
+                            val reading = plugs[did]?.reading?.displayPowerW()
+                            val last by androidx.compose.runtime.produceState<PowerSample?>(null, did, reading == null) {
+                                value = if (did != null && reading == null) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        PlugManager.recorder(did).lastSample()
+                                    }
+                                } else null
+                            }
+                            val profiles by PlugManager.profiles.collectAsState()
+                            val metrics = if (did == null) Metric.Togglable.toSet() else profiles[did].extraMetrics()
+                            PowerReadout(did, metrics, true, { aodMode = false }, { metric ->
+                                if (did == null) batteryValue(liveInfo, DisplayScale.of(settings), metric)
+                                else plugValue(plugs[did], last, metric)
+                            }) { value, gestures ->
+                                AodScreen(
+                                    reading = value,
+                                    gestures = gestures,
+                                    levelPercent = liveInfo?.levelPercent ?: 0,
+                                    onExit = { aodMode = false },
+                                    charging = did != null || liveInfo?.isCharging == true,
+                                    hideBattery = did != null,
+                                )
+                            }
                         }
-                        AodScreen(
-                            info = liveInfo,
-                            levelPercent = liveInfo?.levelPercent ?: 0,
-                            onExit = { aodMode = false },
-                            powerOverride = (reading ?: last)?.toDouble(),
-                            chargingOverride = if (did != null) true else liveInfo?.isCharging,
-                            hideBattery = did != null,
-                        )
                     }
 
                     // 账号页盖在最上层（含伪息屏之上——息屏时不会点到它）

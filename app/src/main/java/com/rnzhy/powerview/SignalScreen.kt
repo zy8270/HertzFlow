@@ -9,7 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -37,10 +36,29 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
+internal data class SignalReadout(
+    val tab: Int, val keys: List<String>, val values: Map<String, Double>, val historical: Boolean,
+) {
+    val title get() = PanelPage.entries.first { it.tab == tab }.title + if (historical) " · 历史" else ""
+
+    fun reading(id: String): HeadlineValue {
+        val metric = id.ifEmpty { primarySignalMetric(tab, values).orEmpty() }
+        val text = values[metric]?.takeIf { it.isFinite() }?.metricText(metric) ?: "—"
+        return HeadlineValue(text, metric.substringAfterLast(" ", ""), metric)
+    }
+
+    @Composable
+    fun Show(onTap: () -> Unit, fullscreen: Boolean, content: @Composable (HeadlineValue, Modifier) -> Unit) {
+        val options = linkedMapOf("" to "自动选择") + keys.associateWith { it }
+        Headline("signal_$tab", options, "", onTap, ::reading, fullscreen, content)
+    }
+}
+
 @Composable
 internal fun ColumnScope.SignalHome(
     sourceRow: @Composable () -> Unit, settings: AppSettings, interactive: Boolean, gps: Boolean,
     onGpsChange: (Boolean) -> Unit, onToggleRecording: () -> Unit,
+    onEnterAod: (State<SignalReadout>) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -49,104 +67,85 @@ internal fun ColumnScope.SignalHome(
     val error by SignalService.failure.collectAsState()
     val prefs = remember { ctx.getSharedPreferences("signal_chart", 0) }
     var tab by rememberSaveable { mutableIntStateOf(prefs.getInt("tab", 0)) }
-    var fileName by rememberSaveable { mutableStateOf<String?>(null) }
-    var history by remember { mutableStateOf<List<SignalFrame>>(emptyList()) }
-    var preview by remember { mutableStateOf(live) }
-    var menu by remember { mutableStateOf(false) }
-    var remove by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(false) }
+    var preview by remember(recording) { mutableStateOf(emptyList<SignalFrame>()) }
     var revision by remember { mutableIntStateOf(0) }
     var files by remember { mutableStateOf<List<File>>(emptyList()) }
-    val file = fileName?.let { File(ctx.signalDir(), it) }
+    var managed by remember { mutableStateOf<File?>(null) }
+    var remove by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    val active = if (recording) SignalService.activeFile else null
+    LaunchedEffect(active, revision) {
+        files = withContext(Dispatchers.IO) { ctx.signalDir().signalFiles(active) }
+    }
     val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         revision++
         SignalService.resumeIfEnabled(ctx, gps)
     }
     val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
+        val file = managed
         if (uri != null && file != null) scope.launch {
             val result = runCatching { withContext(Dispatchers.IO) { ctx.exportSignals(file, uri) } }
             Toast.makeText(ctx, if (result.isSuccess) "已导出 CSV" else "导出失败", Toast.LENGTH_SHORT).show()
         }
     }
-    LaunchedEffect(menu) {
-        if (menu) files = withContext(Dispatchers.IO) {
-            ctx.signalDir().listFiles().orEmpty().filter { it.extension == "jsonl" && it.name != SignalService.activeFile }.sortedByDescending { it.name }
-        }
-    }
-    LaunchedEffect(fileName) {
-        history = emptyList()
-        loading = file != null
-        if (file != null) history = withContext(Dispatchers.IO) {
-            runCatching { file.history() }.getOrDefault(emptyList())
-        }
-        loading = false
-    }
-    LaunchedEffect(recording, fileName, gps, revision) {
-        if (!recording && file == null) {
-            if (preview.isEmpty()) preview = live
+    LaunchedEffect(recording, gps, revision) {
+        if (!recording) {
             (ctx as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 ctx.signalFrames(gps).collect {
-                    SignalService.latest.value = it
                     preview = (preview + it).takeLast(900)
                 }
             }
-        } else preview = emptyList()
+        }
     }
-    val samples = when {
-        file != null -> history
-        recording -> live
-        else -> preview
-    }
+    val samples = if (recording) live else preview
     val fine = ctx.allowed(ACCESS_FINE_LOCATION)
     val phone = ctx.allowed(READ_PHONE_STATE)
     val enabled = ctx.locationOn()
     val notify = Build.VERSION.SDK_INT < 33 || ctx.allowed(POST_NOTIFICATIONS)
-    var neighbors by remember(tab) { mutableStateOf(false) }
-    var selected by remember(fileName, recording) { mutableStateOf<Long?>(null) }
-    val current = selected?.let { t -> samples.lastOrNull { it.time == t } } ?: samples.lastOrNull()
+    var selected by remember(tab, recording, settings.viewMode) { mutableStateOf<SignalFrame?>(null) }
+    val latest by SignalService.latest.collectAsState()
+    val current = selected ?: latest ?: samples.lastOrNull()
     val radio = current?.radios?.get(tab)
     val keys = remember(samples, tab) {
         signalKeys(tab, samples.flatMap { it.radios[tab].values.keys }.toSet())
     }
-    val primary = if (tab == 3) "速度 km/h" else keys.firstOrNull { radio?.values?.containsKey(it) == true }
+    var archiveKeys by remember(tab) { mutableStateOf(emptyList<String>()) }
     val speed by SignalService.measureSpeed.collectAsState()
-    val tracking = speed || (if (recording) SignalService.coordinates else gps)
+    val recordingCoordinates = if (recording) SignalService.coordinates else gps
+    val tracking = speed || recordingCoordinates
     val listMode = settings.viewMode == ViewMode.LIST
-    var inspected by remember(tab, fileName, listMode) { mutableStateOf<SignalFrame?>(null) }
-    LaunchedEffect(tab, fileName) {
-        if (tab == 3 && fileName == null) SignalService.measureSpeed.value = true
+    var inspected by remember(tab, listMode) { mutableStateOf<SignalFrame?>(null) }
+    LaunchedEffect(tab) {
+        if (tab == 3) SignalService.measureSpeed.value = true
     }
     val status = when {
-        file != null -> file.nameWithoutExtension.toLong().signalTime("yyyy-MM-dd HH:mm:ss")
         recording -> {
             val elapsed = ((live.lastOrNull()?.time ?: SignalService.startedAt) - SignalService.startedAt)
                 .coerceAtLeast(0) / 1000
             "● 已记录 " + String.format(Locale.US, "%02d:%02d:%02d", elapsed/3600, elapsed/60%60, elapsed%60)
         }
-        else -> "实时预览 · 2 秒采样"
+        else -> "实时预览 · ${settings.rates.signal.label}采样"
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box {
-            SignalAction("历史") { menu = true }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = C.PanelAlt) {
-                if (files.isEmpty()) DropdownMenuItem(text = { Text("暂无记录", color = muted) }, onClick = { menu = false })
-                files.forEach { f ->
-                    DropdownMenuItem(text = {
-                        Text(f.nameWithoutExtension.toLong().signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text)
-                    }, onClick = { fileName = f.name; menu = false })
-                }
+    val wifiPage = tab == 2 && !listMode
+    val link = if (wifiPage) rememberWifiConnection() else null
+    val scan = if (wifiPage) rememberWifiScan(fine && enabled) else null
+    val disconnected = wifiPage && link?.connected != true
+    RecordingStatusRow(status, recording, onToggleRecording)
+    val values = (if (wifiPage && selected == null) link?.radio else radio)?.values.orEmpty()
+    val available = signalKeys(tab, keys.toSet() + archiveKeys + values.keys)
+    val readout = SignalReadout(tab, available, values, selected != null)
+    val display = rememberUpdatedState(readout)
+    readout.Show({ onEnterAod(display) }, fullscreen = false) { shown, gestures ->
+        Column(gestures.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            val status = if (disconnected && selected == null) link?.state ?: "正在读取 Wi-Fi…"
+                else radio?.status ?: "正在读取"
+            if (!disconnected || selected != null || shown.text != "—") {
+                Text(shown.text, color = C.PowerLine, fontSize = if (shown.text.length > 9) 34.sp else 44.sp,
+                    fontWeight = FontWeight.Light, maxLines = 1)
             }
+            Text(listOf(shown.label, status).filter { it.isNotBlank() }.joinToString("  ·  "),
+                color = C.Text, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1)
         }
-        Text(status, color = if (recording) C.Type else muted, fontSize = 11.sp, maxLines = 1,
-            modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-        if (file != null) SignalAction("回到实时", C.Type) { fileName = null }
-        else RecordingPill(recording = recording, onToggle = onToggleRecording)
-    }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(primary?.let { radio?.values?.get(it)?.metricText(it) } ?: "—",
-            color = C.PowerLine, fontSize = 44.sp, fontWeight = FontWeight.Light, maxLines = 1)
-        Text(listOfNotNull(primary, radio?.status ?: if (loading) "读取历史中" else "正在读取").joinToString("  ·  "),
-            color = C.Text, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1)
     }
     Spacer(Modifier.height(8.dp))
     sourceRow()
@@ -161,7 +160,7 @@ internal fun ColumnScope.SignalHome(
             }
         }
     }
-    if (file == null) {
+    run {
         error?.let { Text(it, color = coral, fontSize = 13.sp) }
         if (!fine || !phone || !notify || !enabled) {
             Text(listOfNotNull(
@@ -190,71 +189,97 @@ internal fun ColumnScope.SignalHome(
     }
 
     if (listMode) {
-        val source = file ?: if (recording) SignalService.activeFile?.let { File(ctx.signalDir(), it) } else null
-        key(tab, fileName, recording, settings.listIntervalMs) {
-            SignalList(samples, tab, settings.listIntervalMs, source, file != null,
+        key(tab, recording, settings.listIntervalMs) {
+            SignalList(samples, tab, settings.listIntervalMs, files,
                 Modifier.weight(1f).fillMaxWidth().navigationBarsPadding()) { inspected = it }
         }
         inspected?.let { frame ->
             val item = frame.radios[tab]
             AlertDialog(onDismissRequest = { inspected = null }, containerColor = C.PanelAlt,
-                title = { Text(frame.time.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
+                title = { Text(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), color = C.Text) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(frame.network, color = C.Type)
                         Text(item.status, color = C.Variable)
                         item.values.forEach { (name, value) -> Text("$name   ${value.display()}", color = C.Text) }
-                        if (item.details.isNotEmpty()) Text(item.details, color = C.Text)
+                        if (item.details.isNotEmpty()) Text(item.fullDetails(), color = C.Text)
                     }
                 }, confirmButton = { SignalAction("关闭") { inspected = null } })
         }
         return
     }
-    key(fileName, recording) {
-        SignalChart(samples, keys, tab, file != null, current, selected, interactive) { selected = it }
-    }
-    Spacer(Modifier.height(12.dp))
-    if (tab == 3 && file == null) {
-        SatelliteSky(samples.lastOrNull(), tracking,
-            if (if (recording) SignalService.coordinates else gps) null
-            else { { SignalService.measureSpeed.value = !speed } })
+    // 点选历史读数时依旧使用实时速度，避免图表跟随光标反复换位。
+    val liveFrame = latest ?: samples.lastOrNull()
+    val page = PanelPage.entries.first { it.tab == tab }
+    val kmh = if (tracking) liveFrame?.radios?.getOrNull(3)?.values?.get("速度 km/h") else null
+    val panels = page.visible(settings.panelOrders.getValue(page), link?.connected == true, selected != null, kmh)
+    val filters = rememberSaveable(saver = WifiFilters.saver) { WifiFilters() }
+    val card = Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp))
+        .padding(horizontal = 10.dp, vertical = 6.dp)
+    for (part in panels) key(part) {
+        when (part) {
+            SignalPanel.CHART -> SignalChart(samples, keys, tab, files, current, selected?.time, interactive, { archiveKeys = it }) { selected = it }
+            SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS ->
+                filters.WifiSpectrum(requireNotNull(scan), list = part == SignalPanel.HOTSPOTS)
+            SignalPanel.NEIGHBORS -> Column(card) { NeighborPanel(radio) }
+            SignalPanel.INFO -> Column(card, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("网络信息", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(current?.time?.signalTime().orEmpty(), color = muted, fontSize = 12.sp)
+                }
+                Text(current?.network ?: "暂无网络数据", color = C.Type, fontSize = 14.sp)
+                HorizontalDivider(color = C.GridAxis)
+                Text(radio?.status ?: "暂无样本", color = C.Variable, fontSize = 14.sp)
+                val details = radio?.details.orEmpty()
+                if (tab < 2 && current != null) {
+                    Column(Modifier.fillMaxWidth()) { CellPanel(current, tab, selected == null) }
+                } else if (details.isNotEmpty()) {
+                    Text(details, color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
+                }
+            }
+            SignalPanel.SKY -> SatelliteSky(
+                frame = liveFrame,
+                tracking = tracking,
+                onToggle = if (recordingCoordinates) null else ({ SignalService.measureSpeed.value = !speed }),
+            )
+            SignalPanel.CONNECTION -> {
+                WifiInfoPanel(link, requireNotNull(scan), selected)
+            }
+        }
         Spacer(Modifier.height(10.dp))
     }
-    Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("网络信息", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Medium)
-            Text(current?.time?.signalTime().orEmpty(), color = muted, fontSize = 12.sp)
-        }
-        Text(current?.network ?: "暂无网络数据", color = C.Type, fontSize = 14.sp)
-        HorizontalDivider(color = C.GridAxis)
-        Text(radio?.status ?: "暂无样本", color = C.Variable, fontSize = 14.sp)
-        val details = radio?.details.orEmpty()
-        val summary = details.substringBefore("\n邻区")
-        if (summary.isNotEmpty()) Text(summary.replace(Regex("  (-?[0-9]+) dBm"), "  $1 dBm"), color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
-        if (summary != details) {
-            SignalAction(if (neighbors) "收起邻区" else "查看邻区") { neighbors = !neighbors }
-            if (neighbors) Text(details.drop(summary.length + 1), color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
-        }
-        HorizontalDivider(color = C.GridAxis)
+    Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (file == null) {
-                Text("采集定位坐标", color = C.Text, fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
-                if (recording) Text(if (SignalService.coordinates) "已开启" else "已关闭", color = C.Variable)
-                else SignalAction(if (gps) "已开启" else "已关闭", if (gps) C.Type else C.Text) { onGpsChange(!gps) }
-            } else {
-                SignalAction("导出 CSV") { export.launch("signal-${file.nameWithoutExtension}.csv") }
-                SignalAction("删除记录", coral) { remove = true }
+            Text("采集定位坐标", color = C.Text, fontSize = 13.sp)
+            if (recording) Text(if (SignalService.coordinates) "已开启" else "已关闭", color = C.Variable)
+            else SignalAction(if (gps) "已开启" else "已关闭", if (gps) C.Type else C.Text) { onGpsChange(!gps) }
+            Spacer(Modifier.weight(1f))
+            Box {
+                SignalAction("记录管理") { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = C.PanelAlt) {
+                    val closed = files.filter { it.name != active }.asReversed()
+                    if (closed.isEmpty()) DropdownMenuItem(text = { Text("暂无已结束的记录", color = muted) }, onClick = { menu = false })
+                    closed.forEach { f ->
+                        DropdownMenuItem(text = { Text(f.signalStart.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
+                            onClick = { managed = f; menu = false })
+                    }
+                }
             }
         }
     }
     Spacer(Modifier.navigationBarsPadding())
+    val file = managed
+    if (file != null && !remove) AlertDialog(onDismissRequest = { managed = null },
+        containerColor = C.PanelAlt, title = { Text(file.signalStart.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
+        text = { Text("整次信号记录 · 包含所有信号源", color = C.TextDim) },
+        confirmButton = { SignalAction("导出 CSV") { export.launch("signal-" + file.nameWithoutExtension + ".csv") } },
+        dismissButton = { SignalAction("删除记录", coral) { remove = true } })
     if (remove && file != null) AlertDialog(onDismissRequest = { remove = false },
         containerColor = C.PanelAlt, titleContentColor = Color.White, textContentColor = C.Text,
         title = { Text("删除这次信号记录？") }, text = { Text("删除后无法恢复。") },
         confirmButton = { SignalAction("删除", coral) {
-            if (file.delete()) fileName = null else Toast.makeText(ctx, "删除失败", Toast.LENGTH_SHORT).show()
+            if (file.delete()) { managed = null; selected = null; revision++ } else Toast.makeText(ctx, "删除失败", Toast.LENGTH_SHORT).show()
             remove = false
         } },
         dismissButton = { SignalAction("取消") { remove = false } })
@@ -284,11 +309,12 @@ private val cellKeys = listOf("SS-RSRP dBm", "SS-RSRQ dB", "SS-SINR dB",
 
 internal fun signalKeys(tab: Int, seen: Set<String>): List<String> {
     val order = when (tab) {
-        2 -> listOf("RSSI dBm", "链路 Mbps", "频率 MHz", "接收 Mbps", "发送 Mbps")
+        2 -> listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps")
         3 -> listOf("速度 km/h", "精度 m", "海拔 m", "方向 °", "可见卫星", "参与定位", "纬度 °", "经度 °")
         else -> cellKeys
     }
-    val base = if (tab == 2) order else order.take(6)
+    if (tab == 2) return order
+    val base = order.take(6)
     return (base + order.filter { it in seen } + seen).distinct()
 }
 
@@ -301,38 +327,99 @@ private val palette = listOf(C.PowerLine, C.Type, C.Function, coral, Color(0xFFD
     Color(0xFFB5E584), Color(0xFFFFAADB), Color(0xFFFFB871), Color(0xFF8EAFFF),
     Color(0xFF5EE7FF), Color(0xFFEBCEB1), Color(0xFFCBDBFF), C.String, C.Variable, C.Number)
 
-internal data class SignalWindow(val start: Long, val end: Long)
-
-internal fun signalWindow(first: Long, latest: Long, span: Long, anchor: Long?): SignalWindow {
-    val end = (anchor ?: latest).coerceIn(minOf(first + span, latest), latest)
-    return SignalWindow(end - span, end)
-}
-
 @Composable
 private fun SignalChart(
-    samples: List<SignalFrame>, keys: List<String>, tab: Int, history: Boolean,
-    current: SignalFrame?, selected: Long?, interactive: Boolean, select: (Long?) -> Unit,
+    samples: List<SignalFrame>, liveKeys: List<String>, tab: Int, files: List<File>,
+    current: SignalFrame?, selected: Long?, interactive: Boolean, onKeys: (List<String>) -> Unit, select: (SignalFrame?) -> Unit,
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("signal_chart", 0) }
-    val maxSpan = if (history) 86400000L else 1800000L
-    var span by rememberSaveable { mutableLongStateOf(if (history) maxSpan else prefs.getLong("window", 60000L)) }
-    var anchor by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(history, samples.isEmpty()) {
-        if (history && samples.isNotEmpty()) {
-            span = (samples.last().time - samples.first().time).coerceIn(60000L, maxSpan)
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<SignalExport?>(null) }
+    fun save(request: SignalExport) {
+        scope.launch {
+            try {
+                val name = withContext(Dispatchers.IO) { request.save(ctx) }
+                Toast.makeText(ctx, "已保存至下载目录：$name", Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(ctx, "导出失败，请检查存储权限和剩余空间", Toast.LENGTH_SHORT).show()
+            } finally {
+                pending = null
+            }
         }
     }
+    val storage = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+        if (granted) pending?.let { save(it) } else pending = null
+    }
+    val maxSpan = Prefs.MAX_WINDOW_MS
+    var span by rememberSaveable { mutableLongStateOf(prefs.getLong("window", 60000L).coerceIn(Prefs.MIN_WINDOW_MS, maxSpan)) }
+    var offset by remember { mutableLongStateOf(0L) }
+    var frozenEnd by remember { mutableStateOf<Long?>(null) }
+    val settings by Prefs.settings.collectAsState()
     var locked by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
-    val first = samples.firstOrNull()?.time ?: 0L
-    val latest = samples.lastOrNull()?.time ?: first
-    val window = signalWindow(first, latest, span, anchor)
-    val visible = remember(samples, window) { samples.filter { it.time in window.start..window.end } }
+    var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(1000L)
+            clock = System.currentTimeMillis()
+        }
+    }
+    val latest = maxOf(clock, samples.lastOrNull()?.time ?: 0L)
+    val first = minOf(files.firstOrNull()?.signalStart ?: latest, samples.firstOrNull()?.time ?: latest)
+    val limit = maxHistoryOffset(latest, first, span)
+    val window = ChartTimeline.endingAt((frozenEnd ?: (latest - offset.coerceAtMost(limit)))
+        .coerceIn(latest - limit, latest), span)
+    LaunchedEffect(offset, locked, settings.autoRestore) {
+        if (offset > 0 && !locked && settings.autoRestore != AutoRestore.NEVER) {
+            delay(settings.autoRestore.minutes * 60000L)
+            offset = 0
+            select(null)
+        }
+    }
+    // 分段预读屏幕两侧。实时缓存覆盖窗口时不访问磁盘，手势移动时复用相邻数据。
+    val pad = (span / 4).coerceAtLeast(1000L)
+    val anchor = window.startMs / pad * pad
+    val needsDisk = files.isNotEmpty() && window.startMs < (samples.firstOrNull()?.time ?: Long.MAX_VALUE)
+    val generation = if (samples.size >= 900 && frozenEnd == null) samples.first().time / 30000L else 0L
+    var archive by remember(files, tab) { mutableStateOf(emptyList<SignalFrame>()) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(files, tab, span, anchor, needsDisk, generation) {
+        if (!needsDisk) {
+            archive = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        try {
+            delay(60)
+            val range = ChartTimeline(anchor - pad, anchor + span + 2 * pad)
+            archive = withContext(Dispatchers.IO) {
+                files.chartFrames(range, tab, (span / 600).coerceAtLeast(1L)) { ensureActive() }
+            }
+        } catch (_: java.io.IOException) {
+            archive = emptyList()
+            Toast.makeText(ctx, "读取信号记录失败", Toast.LENGTH_SHORT).show()
+        } finally {
+            loading = false
+        }
+    }
+    val visible = remember(archive, samples, window) { mergeSignals(archive, samples, window) }
+    val keys = remember(liveKeys, archive, tab) {
+        signalKeys(tab, liveKeys.toSet() + archive.flatMap { it.radios[tab].values.keys })
+    }
+    LaunchedEffect(keys) { onKeys(keys) }
     val prefKey = if (tab == 3) "curves_speed" else "curves_$tab"
     var active by remember(tab) {
-        mutableStateOf(prefs.getStringSet(prefKey, null)?.toSet()
-            ?: if (tab < 2) cellKeys.take(6).toSet() else keys.take(1).toSet())
+        val stored = prefs.getStringSet(prefKey, null)?.toSet()
+        mutableStateOf(when {
+            stored == null -> if (tab < 2) cellKeys.take(6).toSet() else keys.take(1).toSet()
+            tab != 2 -> stored
+            stored == setOf("频率 MHz") -> setOf("RSSI dBm")
+            else -> stored - "频率 MHz"
+        })
     }
     val colors = remember(keys, tab) {
         keys.associateWith { k ->
@@ -342,35 +429,41 @@ private fun SignalChart(
     val lines = colors.filterKeys { it in active }
     val values = current?.radios?.get(tab)?.values.orEmpty()
     LaunchedEffect(span) {
-        if (!history) {
-            delay(400)
-            prefs.edit().putLong("window", span).apply()
-        }
+        delay(400)
+        prefs.edit().putLong("window", span).apply()
     }
     LaunchedEffect(selected, window) {
-        if (selected != null && selected !in window.start..window.end) select(null)
+        if (selected != null && selected !in window.startMs..window.endMs) select(null)
     }
-    fun adjust(zoom: Float, pan: Float, focus: Float) {
-        if (locked) return
-        val next = (span / zoom).toLong().coerceIn(10000L, maxSpan)
-        val end = window.end + ((next - span) * (1f - focus) - next * pan).toLong()
-        anchor = if (end >= latest || latest - first <= next) null else maxOf(first + next, end)
-        span = next
-        select(null)
+    val adjust: (ChartGesture) -> Unit = { gesture ->
+        if (!locked) {
+            if (gesture is ChartGesture.Zoom) span = gesture.windowMs
+            offset = gesture.nextOffset(offset, maxHistoryOffset(latest, first, span))
+            select(null)
+        }
     }
     val content: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (history) "历史曲线 · 抽样显示" else if (tab == 3) "定位曲线" else "信号曲线", color = muted, fontSize = 12.sp)
+                Text(if (loading) "读取中…" else if (tab == 3) "定位曲线" else "信号曲线", color = muted, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
-                if (anchor != null || selected != null) {
+                if (offset > 0 || selected != null) {
                     Text("回到最新", color = C.PowerLine, fontSize = 13.sp,
-                        modifier = Modifier.clickable { anchor = null; select(null) })
-                } else Text("点按读数 · 双指缩放", color = muted, fontSize = 11.sp)
+                        modifier = Modifier.clickable { offset = 0; frozenEnd = null; select(null) })
+                } else {
+                    val hint = when {
+                        locked -> "已锁定 · 滑动读数"
+                        latest - first <= span -> "已显示全部 · 双指缩放"
+                        else -> "右滑看历史 · 左滑回最新"
+                    }
+                    Text(hint, color = muted, fontSize = 11.sp)
+                }
             }
             SignalPlot(visible, tab, lines, window, selected, locked, interactive,
-                if (expanded) 290 else 176, ::adjust, select)
+                if (expanded) 290 else 176, maxSpan, adjust) { time ->
+                select(time?.let { t -> visible.firstOrNull { it.time == t } })
+            }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = (maxWidth.value / (94 * LocalDensity.current.fontScale)).toInt().coerceIn(1, 3)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -392,11 +485,42 @@ private fun SignalChart(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WindowPickerButton(span, onSelect = { span = it; anchor = null; select(null) }, maxWindowMs = maxSpan)
+                WindowPickerButton(span, onSelect = {
+                    span = it
+                    offset = if (locked) 0L else offset.coerceAtMost(maxHistoryOffset(latest, first, span))
+                    frozenEnd = null
+                    select(null)
+                }, maxWindowMs = maxSpan)
                 Spacer(Modifier.weight(1f))
-                Text(selected?.signalTime() ?: "点按指标显隐", color = muted, fontSize = 11.sp)
-                LockButton(locked, { locked = !locked })
+                Text(selected?.signalTime() ?: when {
+                    offset > 0 && window.startMs == first -> "已到最早"
+                    offset > 0 -> "左滑回最新"
+                    else -> "点按指标显隐"
+                }, color = muted, fontSize = 11.sp)
+                LockButton(locked, {
+                    if (locked) {
+                        frozenEnd?.let { offset = (latest - it).coerceIn(0L, limit) }
+                        frozenEnd = null
+                    } else if (offset > 0) frozenEnd = window.endMs
+                    locked = !locked
+                })
                 FullscreenButton(expanded, { expanded = !expanded })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(window.startMs.signalTime("MM-dd HH:mm:ss") + " – " + window.endMs.signalTime(),
+                    color = C.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                SignalAction(if (pending == null) "导出 JSON" else "导出中…") {
+                    if (pending != null) return@SignalAction
+                    if (visible.isEmpty() && !loading) {
+                        Toast.makeText(ctx, "当前时间段没有数据", Toast.LENGTH_SHORT).show()
+                        return@SignalAction
+                    }
+                    val request = SignalExport(tab, window, lines.keys.toSet(), selected?.let { current }, visible,
+                        files.intersecting(window))
+                    pending = request
+                    if (Build.VERSION.SDK_INT < 29 && !ctx.allowed(WRITE_EXTERNAL_STORAGE)) storage.launch(WRITE_EXTERNAL_STORAGE)
+                    else save(request)
+                }
             }
         }
     }
@@ -450,9 +574,9 @@ private fun AxisLabels(axis: SignalAxis, right: Boolean, tint: Color) {
 
 @Composable
 private fun SignalPlot(
-    data: List<SignalFrame>, tab: Int, lines: Map<String, Color>, window: SignalWindow,
+    data: List<SignalFrame>, tab: Int, lines: Map<String, Color>, window: ChartTimeline,
     selected: Long?, locked: Boolean, interactive: Boolean, height: Int,
-    adjust: (Float, Float, Float) -> Unit, select: (Long?) -> Unit,
+    maxSpan: Long, adjust: (ChartGesture) -> Unit, select: (Long?) -> Unit,
 ) {
     val series = remember(data, tab, lines) {
         lines.keys.associateWith { k -> data.map { it.radios[tab].values[k] } }
@@ -467,11 +591,11 @@ private fun SignalPlot(
     val units = series.filter { (k, v) -> !k.endsWith(" dBm") && v.any { it != null } }
         .keys.map { it.substringAfterLast(' ') }.distinct().joinToString(" / ")
     val left = strength ?: other
-    val duration = window.end - window.start
+    val duration = window.durationMs
     val move by rememberUpdatedState(adjust)
-    val inspect by rememberUpdatedState<(Float) -> Unit> { x ->
-        val target = window.start + (duration * x).toLong()
-        select(data.minByOrNull { abs(it.time - target) }?.time)
+    val currentWindow by rememberUpdatedState(window)
+    val inspect by rememberUpdatedState<(Long?) -> Unit> { target ->
+        select(target?.let { time -> data.minByOrNull { abs(it.time - time) }?.time })
     }
     if (left != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(if (strength != null) "信号强度 · dBm" else units, color = if (strength != null) C.PowerLine else muted, fontSize = 11.sp)
@@ -480,33 +604,15 @@ private fun SignalPlot(
     Row(Modifier.fillMaxWidth().height(height.dp)) {
         if (left != null) AxisLabels(left, false, if (strength != null) C.PowerLine else muted)
         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize().pointerInput(interactive) {
-                if (interactive) detectTapGestures { inspect(it.x / size.width) }
-            }.pointerInput(interactive, locked) {
-                if (interactive) awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    var drag = Offset.Zero
-                    var captured = false
-                    do {
-                        val event = awaitPointerEvent()
-                        if (event.changes.any { it.isConsumed }) break
-                        val pan = event.calculatePan()
-                        drag += pan
-                        val pinch = event.changes.count { it.pressed } > 1
-                        if (!captured && !pinch && abs(drag.y) > viewConfiguration.touchSlop && abs(drag.y) > abs(drag.x)) break
-                        if (pinch || abs(drag.x) > viewConfiguration.touchSlop) captured = true
-                        if (captured) {
-                            val focus = event.calculateCentroid(useCurrent = true)
-                            if (focus != Offset.Unspecified) {
-                                if (locked) inspect(focus.x / size.width)
-                                else move(event.calculateZoom(), pan.x / size.width, focus.x / size.width)
-                            }
-                            event.changes.forEach { it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
+            Canvas(Modifier.fillMaxSize().pointerInput(interactive, locked, maxSpan) {
+                detectChartGestures(
+                    interactive, locked, { currentWindow.durationMs }, maxSpan,
+                    showBubbleAt = { x, _ -> inspect(currentWindow.timeAt(x, size.width.toFloat().coerceAtLeast(1f))) },
+                    clearInspection = { inspect(null) },
+                    currentOnGesture = { move(it) },
+                )
             }) {
-                fun x(t: Long) = size.width * (t - window.start).toFloat() / duration
+                fun x(t: Long) = window.x(t, size.width)
                 for (i in 0..4) {
                     val y = size.height * i / 4
                     val x = size.width * i / 4
@@ -524,7 +630,7 @@ private fun SignalPlot(
                         }
                         if (point != null) {
                             val previous = last
-                            if (previous != null && data[i].time - data[i-1].time <= gap)
+                            if (previous != null && data[i].segment == data[i-1].segment && data[i].time - data[i-1].time <= gap)
                                 drawLine(color, previous, point, 1.6.dp.toPx())
                             else drawCircle(color, 2.dp.toPx(), point)
                             if (data[i].time == selected) drawCircle(color, 3.dp.toPx(), point)
@@ -540,7 +646,7 @@ private fun SignalPlot(
         if (dual) AxisLabels(other, true, C.Type)
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        listOf(window.start, window.start + duration / 2, window.end).forEach {
+        listOf(window.startMs, window.startMs + duration / 2, window.endMs).forEach {
             Text(it.signalTime(), color = muted, fontSize = 11.sp)
         }
     }

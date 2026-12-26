@@ -13,6 +13,34 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PowerOverlayViewTest {
+    @Test fun signalIconAlignsWithDigitsAndClearsBothUnits() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val ctx = instrumentation.targetContext
+            val view = PowerOverlayView(ctx)
+            for (label in listOf("dBm", "km/h")) {
+                val text = if (label == "dBm") "-104" else "36.5"
+                view.render(OverlayReading(text, false, false, SignalReading("测试", text, label, 4)))
+                val w = view.windowWidth
+                val h = view.windowHeight
+                view.layout(0, 0, w, h)
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                val bars = (0 until h).filter { y ->
+                    (0 until w).any { x -> bitmap.getPixel(x, y) == 0xFF80DCFF.toInt() }
+                }
+                fun inkTop(range: IntRange) = (0 until h).first { y ->
+                    range.any { x -> android.graphics.Color.red(bitmap.getPixel(x, y)) > 190 }
+                }
+                val digits = inkTop(0 until w / 2)
+                val unit = inkTop(w * 3 / 4 until w)
+                assertTrue(kotlin.math.abs(digits - bars.first()) <= h * 0.08f)
+                assertTrue(bars.last() < unit - 1)
+                bitmap.recycle()
+            }
+        }
+    }
+
     @Test fun widthFollowsDisplayedDigitsForBothSources() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {

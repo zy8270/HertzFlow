@@ -5,6 +5,17 @@ import org.junit.Test
 import java.io.File
 
 class SignalLogTest {
+    @Test fun skyLeadsBelowTenOrWhenSpeedIsUnavailable() {
+        fun locationPanels(kmh: Double?) = PanelPage.LOCATION.run { visible(decode(null), false, false, kmh) }
+        val skyFirst = listOf(SignalPanel.SKY, SignalPanel.CHART, SignalPanel.INFO)
+        val chartFirst = listOf(SignalPanel.CHART, SignalPanel.SKY, SignalPanel.INFO)
+        for (kmh in listOf(null, Double.NaN, Double.POSITIVE_INFINITY, -1.0, 0.0, 9.99)) {
+            assertEquals(skyFirst, locationPanels(kmh))
+        }
+        assertEquals(chartFirst, locationPanels(10.0))
+        assertEquals(chartFirst, locationPanels(72.5))
+    }
+
     @Test fun overlayFollowsTheSelectedRadioAndKeepsTheMinusSign() {
         val frame = SignalFrame(1, "5G", listOf(
             Radio("卡1", "", values = mapOf("SS-RSRP dBm" to -93.0, "RSRP dBm" to -112.0)),
@@ -15,8 +26,21 @@ class SignalLogTest {
         assertEquals(SignalReading("卡1", "-93", "dBm", 4), signalReading(frame, 0))
         assertEquals(SignalReading("卡2", "-113", "dBm", 2), signalReading(frame, 1))
         assertEquals(SignalReading("Wi-Fi", "-68", "dBm", 3), signalReading(frame, 2))
-        assertEquals(SignalReading("定位", "6.5", "m", 3), signalReading(frame, 3))
+        assertEquals(SignalReading("定位", "—", "km/h", 3), signalReading(frame, 3))
         assertEquals(SignalReading("卡2", "—", "dBm", 0), signalReading(null, 1))
+    }
+
+    @Test fun locationOverlayOnlyDisplaysSpeedIncludingRealZero() {
+        fun reading(speed: Double?): SignalReading {
+            val metrics = mutableMapOf("海拔 m" to 200.0, "精度 m" to 12.0)
+            if (speed != null) metrics["速度 km/h"] = speed
+            val radios = List(4) { Radio("定位", "", values = metrics) }
+            return signalReading(SignalFrame(1L, "", radios), 3)
+        }
+        assertEquals(SignalReading("定位", "—", "km/h", 3), reading(null))
+        assertEquals("—", reading(Double.NaN).number)
+        assertEquals("0.0", reading(0.0).number)
+        assertEquals("54.2", reading(54.2).number)
     }
 
     @Test fun strongerSignalDrawsHigherAndTicksMatch() {
@@ -30,11 +54,22 @@ class SignalLogTest {
         assertNull(signalAxis(emptyList(), true))
     }
 
-    @Test fun signalWindowFollowsLiveAndBoundsHistory() {
-        assertEquals(SignalWindow(90000, 150000), signalWindow(10000, 150000, 60000, null))
-        assertEquals(SignalWindow(10000, 70000), signalWindow(10000, 150000, 60000, 20000))
-        assertEquals(SignalWindow(30000, 90000), signalWindow(10000, 150000, 60000, 90000))
-        assertEquals(SignalWindow(90000, 150000), signalWindow(140000, 150000, 60000, 10000))
+    @Test fun signalPanAccumulatesSmallDeltasAndReturnsToLive() {
+        val limit = maxHistoryOffset(1200000, 0L, 300000)
+        var offset = 0L
+        repeat(40) { offset = ChartGesture.Pan(6000).nextOffset(offset, limit) }
+        assertEquals(240000L, offset)
+        assertEquals(ChartGesture.Pan(240000).nextOffset(0, limit), offset)
+        repeat(20) { offset = ChartGesture.Pan(-6000).nextOffset(offset, limit) }
+        assertEquals(120000L, offset)
+        assertEquals(0L, ChartGesture.Pan(-150000).nextOffset(offset, limit))
+        assertEquals(limit, ChartGesture.Pan(1200000).nextOffset(offset, limit))
+    }
+
+    @Test fun zoomKeepsLiveEdgeOrHistoryCenterForBothSources() {
+        val zoom = ChartGesture.Zoom(60000, 120000)
+        assertEquals(0L, zoom.nextOffset(0, 900000))
+        assertEquals(150000L, zoom.nextOffset(30000, 900000))
     }
 
     @Test fun signalControlsStayOrderedWhenRadioTypeChanges() {

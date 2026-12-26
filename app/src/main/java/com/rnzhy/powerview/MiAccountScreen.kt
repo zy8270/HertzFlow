@@ -416,7 +416,7 @@ fun MiAccountScreen(onClose: () -> Unit) {
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "· 采样频率跟随设置抽屉里的「采样频率」，局域网直连时即为设备支持的最快读取速度\n" +
+                                text = "· 采样频率跟随设置里的「采样频率 → 开关插座」，实际速度受设备和网络限制\n" +
                                     "· 选中某台插座后，首页曲线/列表切换为该插座的数据，电池记录不受影响\n" +
                                     "· 开关点击立即下发指令，状态显示可能因瞬时网络波动延迟一拍",
                                 color = CodeColors.TextDim,
