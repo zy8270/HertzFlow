@@ -499,7 +499,7 @@ internal fun PowerScreen(
                 PowerTopBar(
                     // 标题 = 当前设备名 + 采样通道小标签（LAN / 云端 / 离线）。
                     // 纯文字展示，不是选择器；设备切换仍在下面那行「设备：xx ▾」。
-                    title = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "功率计",
+                    title = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "本机电池",
                     titleTag = if (signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport },
                     titleTagColor = when (plugLive?.transport) {
                         "LAN" -> CodeColors.Charging
@@ -2032,7 +2032,7 @@ private fun SettingsPanel(
         }
     } else {
         Text(
-            text = "powerView v${appVersionName(context)} (${appVersionCode(context)}) " +
+            text = "HertzFlow v${appVersionName(context)} (${appVersionCode(context)}) " +
                 "Rnzhy MIT",
             color = Color.White,
             fontSize = 10.sp,
@@ -2047,7 +2047,7 @@ private fun SettingsPanel(
                     onClick = {
                         runCatching {
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(POWERVIEW_REPO_URL))
+                                Intent(Intent.ACTION_VIEW, Uri.parse(HERTZFLOW_REPO_URL))
                             )
                         }
                     },
@@ -2340,7 +2340,7 @@ internal fun appVersionName(context: Context): String = runCatching {
 /** 导出：选好日期后由 [XlsxExporter] 写入下载文件夹。 */
 
 /** 本项目在 GitHub 上的位置：署名点击跳这里。 */
-private const val POWERVIEW_REPO_URL = "https://github.com/zy8270/powerView"
+private const val HERTZFLOW_REPO_URL = "https://github.com/zy8270/HertzFlow"
 
 /** 开关配色：关闭态必须让圆圈可见（深色主题下默认值与轨道同色）。 */
 @Composable

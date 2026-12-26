@@ -76,10 +76,7 @@ private fun Context.readWifiConnection(): WifiConnection {
     val info = runCatching { wifi.connectionInfo }.getOrNull()
     val active = cm.activeNetwork
     // VPN 或移动数据可能是默认出口。网关与 DNS 始终从实际 Wi-Fi 接口读取。
-    val pair = (listOfNotNull(active) + cm.allNetworks).distinct().firstNotNullOfOrNull { n ->
-        val c = cm.getNetworkCapabilities(n)
-        if (c != null && c.hasTransport(TRANSPORT_WIFI) && !c.hasTransport(TRANSPORT_VPN)) n to c else null
-    }
+    val pair = cm.wifiLink()
     if (pair == null && info?.supplicantState != SupplicantState.COMPLETED) return WifiConnection()
     val network = pair?.first
     val caps = pair?.second

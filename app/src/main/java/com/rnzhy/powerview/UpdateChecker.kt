@@ -31,10 +31,10 @@ data class UpdateInfo(val version: String, val url: String)
  */
 object UpdateChecker {
 
-    private const val RELEASE_API = "https://api.github.com/repos/zy8270/powerView/releases/latest"
-    private const val RELEASE_PAGE = "https://github.com/zy8270/powerView/releases"
+    private const val RELEASE_API = "https://api.github.com/repos/zy8270/HertzFlow/releases/latest"
+    private const val RELEASE_PAGE = "https://github.com/zy8270/HertzFlow/releases"
 
-    private const val PREFS = "powerview_update"
+    private const val PREFS = "hertzflow_update"
     private const val KEY_LAST_DAY = "last_check_day"
     private const val KEY_VERSION = "latest_version"
     private const val KEY_URL = "latest_url"
@@ -104,7 +104,7 @@ object UpdateChecker {
             connectTimeout = 5_000
             readTimeout = 5_000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "powerView-update-check")
+            setRequestProperty("User-Agent", "HertzFlow-update-check")
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null

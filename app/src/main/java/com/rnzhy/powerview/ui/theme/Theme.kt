@@ -82,7 +82,7 @@ object CodeColors {
     }
 }
 
-private val PowerViewColors = darkColorScheme(
+private val HertzFlowColors = darkColorScheme(
     primary = CodeColors.Accent,
     onPrimary = Color.White,
     primaryContainer = Color(0xFF0B4F7D),
@@ -112,7 +112,7 @@ private val PowerViewColors = darkColorScheme(
 
 private val Mono = FontFamily.Monospace
 
-private val PowerViewTypography = Typography(
+private val HertzFlowTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = Mono,
         fontWeight = FontWeight.Light,
@@ -128,10 +128,10 @@ private val PowerViewTypography = Typography(
 )
 
 @Composable
-fun PowerViewTheme(content: @Composable () -> Unit) {
+fun HertzFlowTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = PowerViewColors,
-        typography = PowerViewTypography,
+        colorScheme = HertzFlowColors,
+        typography = HertzFlowTypography,
         content = content,
     )
 }

@@ -98,7 +98,7 @@ object XlsxExporter {
             return@withContext Result(0, 0, "", "这一天没有数据")
         }
 
-        val fileName = "powerView_${dayKey}_data.xlsx"
+        val fileName = "HertzFlow_${dayKey}_data.xlsx"
         val totalRows = sheets.sumOf { it.rows.size }
         runCatching {
             val bytes = buildXlsx(sheets)

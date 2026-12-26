@@ -56,14 +56,18 @@ internal fun List<File>.chartFrames(
     var last: SignalFrame? = null
     var min: SignalFrame? = null
     var max: SignalFrame? = null
+    var peakDown: SignalFrame? = null
+    var peakUp: SignalFrame? = null
     var low = Double.POSITIVE_INFINITY
     var high = Double.NEGATIVE_INFINITY
     fun flush() {
-        result.addAll(listOfNotNull(first, min, max, last).distinctBy { it.time }.sortedBy { it.time })
+        result.addAll(listOfNotNull(first, min, max, peakDown, peakUp, last).distinctBy { it.time }.sortedBy { it.time })
         first = null
         last = null
         min = null
         max = null
+        peakDown = null
+        peakUp = null
         low = Double.POSITIVE_INFINITY
         high = Double.NEGATIVE_INFINITY
     }
@@ -76,6 +80,10 @@ internal fun List<File>.chartFrames(
             if (first == null) first = frame
             last = frame
             val values = frame.radios.getOrNull(tab)?.values.orEmpty()
+            if (tab == 2) {
+                if ((values[WIFI_DOWN] ?: -1.0) > (peakDown?.radios?.get(tab)?.values?.get(WIFI_DOWN) ?: -1.0)) peakDown = frame
+                if ((values[WIFI_UP] ?: -1.0) > (peakUp?.radios?.get(tab)?.values?.get(WIFI_UP) ?: -1.0)) peakUp = frame
+            }
             val power = values[primarySignalMetric(tab, values)] ?: return@signalRange
             if (power < low) { low = power; min = frame }
             if (power > high) { high = power; max = frame }

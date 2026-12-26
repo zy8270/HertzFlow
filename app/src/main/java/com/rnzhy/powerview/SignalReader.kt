@@ -288,13 +288,20 @@ private class SignalReader(private val app: Context) : LocationListener {
         })
     }
 
-    private fun wifi(): Radio {
+    private val wifiTraffic = WifiTraffic()
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+
+    private fun wifi(scheduled: Boolean): Radio {
         val w = app.getSystemService(WifiManager::class.java)
-        if (w?.isWifiEnabled != true) return Radio("Wi-Fi", "未开启")
-        val i = w.connectionInfo ?: return Radio("Wi-Fi", "未连接")
-        if (i.supplicantState != android.net.wifi.SupplicantState.COMPLETED && i.rssi !in -126..0)
-            return Radio("Wi-Fi", "未连接")
-        return i.asRadio()
+        val enabled = w?.isWifiEnabled == true
+        val i = if (enabled) w?.connectionInfo else null
+        if (i == null || (i.supplicantState != android.net.wifi.SupplicantState.COMPLETED && i.rssi !in -126..0)) {
+            wifiTraffic.update(null)
+            return Radio("Wi-Fi", if (enabled) "未连接" else "未开启")
+        }
+        val radio = i.asRadio()
+        val rates = wifiTraffic.sample(connectivity, radio.status + "/" + i.bssid, scheduled)
+        return if (rates.isEmpty()) radio else radio.copy(values = radio.values + rates)
     }
 
     private fun network(): String {
@@ -377,7 +384,7 @@ private class SignalReader(private val app: Context) : LocationListener {
         return Radio("卡${sub.simSlotIndex + 1}", "$carrier · $rat$nr", details, values, rows)
     }
 
-    suspend fun read(gps: Boolean, speed: Boolean, intervalMs: Long): SignalFrame {
+    suspend fun read(gps: Boolean, speed: Boolean, intervalMs: Long, scheduled: Boolean): SignalFrame {
         val fine = app.allowed(ACCESS_FINE_LOCATION) && app.locationOn()
         val locating = gps || speed
         track(if (locating && fine) intervalMs else 0L)
@@ -396,7 +403,7 @@ private class SignalReader(private val app: Context) : LocationListener {
                 else -> runCatching { slot(sub, subs.size == 1, fine) }
                     .getOrElse { Radio("卡${slotIndex+1}", "系统未提供卡槽信息") }
             }
-        } + runCatching { wifi() }.getOrElse { Radio("Wi-Fi", "读取受限") } +
+        } + runCatching { wifi(scheduled) }.getOrElse { wifiTraffic.update(null); Radio("Wi-Fi", "读取受限") } +
             when {
                 !locating -> Radio("定位", "卫星测速已关闭")
                 !fine -> Radio("定位", "需要精确位置权限并开启系统定位")
@@ -414,7 +421,7 @@ internal fun Context.signalFrames(gps: Boolean, allowSpeed: Boolean = true) = fl
         while (currentCoroutineContext().isActive) {
             val start = SystemClock.elapsedRealtime()
             val interval = Prefs.settings.value.rates.signal.intervalMs
-            val frame = reader.read(gps, allowSpeed && SignalService.measureSpeed.value, interval)
+            val frame = reader.read(gps, allowSpeed && SignalService.measureSpeed.value, interval, start >= next)
             // 实时值不经过文件写入和定时采样队列。
             SignalService.latest.value = frame
             if (start >= next) {

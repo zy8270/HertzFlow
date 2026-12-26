@@ -118,7 +118,7 @@ object MiAccount {
     fun deviceId(): String {
         var id = p().getString(KEY_DEVICE_ID, null)
         if (id == null) {
-            id = "ha.powerview." + UUID.randomUUID().toString().replace("-", "").take(16)
+            id = "ha.hertzflow." + UUID.randomUUID().toString().replace("-", "").take(16)
             p().edit { putString(KEY_DEVICE_ID, id) }
         }
         return id
@@ -211,7 +211,7 @@ object MiAccount {
     }
 
     private fun userAgent(): String =
-        "ha_xiaomi_home/0.4.9 powerView/$versionName client/${deviceId()}"
+        "ha_xiaomi_home/0.4.9 HertzFlow/$versionName client/${deviceId()}"
 
     // ------------------------------------------------------------------ REST
 

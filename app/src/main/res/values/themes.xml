@@ -2,7 +2,7 @@
 <resources>
 
     <!-- 深色启动主题：避免冷启动时白屏闪一下 -->
-    <style name="Theme.PowerView" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.HertzFlow" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/editor_background</item>
         <item name="android:statusBarColor">@color/editor_background</item>
         <item name="android:navigationBarColor">@color/editor_background</item>

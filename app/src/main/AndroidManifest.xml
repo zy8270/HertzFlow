@@ -41,7 +41,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PowerView">
+        android:theme="@style/Theme.HertzFlow">
 
         <activity
             android:name=".MainActivity"
@@ -49,7 +49,7 @@
             android:label="@string/app_name"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
-            android:theme="@style/Theme.PowerView">
+            android:theme="@style/Theme.HertzFlow">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -76,12 +76,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <!-- 控制中心磁贴：功率悬浮窗开关（Android 7.0+） -->
+        <!-- 控制中心磁贴：赫兹律动悬浮窗开关（Android 7.0+） -->
         <service
             android:name=".OverlayTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_overlay"
-            android:label="功率悬浮窗"
+            android:label="@string/overlay_tile"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

@@ -73,7 +73,7 @@ internal data class SignalExport(
     @Suppress("DEPRECATION")
     fun save(ctx: Context): String {
         val label = listOf("SIM1", "SIM2", "WiFi", "GNSS")[tab]
-        val name = "powerView-${label}-${window.startMs.signalTime("yyyyMMdd-HHmmss")}-${window.endMs.signalTime("yyyyMMdd-HHmmss-SSS")}.json"
+        val name = "HertzFlow-${label}-${window.startMs.signalTime("yyyyMMdd-HHmmss")}-${window.endMs.signalTime("yyyyMMdd-HHmmss-SSS")}.json"
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = ctx.contentResolver
             val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {

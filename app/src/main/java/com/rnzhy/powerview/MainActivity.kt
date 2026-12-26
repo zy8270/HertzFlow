@@ -33,7 +33,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.rnzhy.powerview.ui.theme.CodeColors
-import com.rnzhy.powerview.ui.theme.PowerViewTheme
+import com.rnzhy.powerview.ui.theme.HertzFlowTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 var aodMode by remember { mutableStateOf(false) }
                 var signalDisplay by remember { mutableStateOf<androidx.compose.runtime.State<SignalReadout>?>(null) }
                 // 小米账号 / 插座管理全屏页（左上角小人图标进入）

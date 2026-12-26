@@ -19,6 +19,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "powerView"
+rootProject.name = "HertzFlow"
 include(":app")
  

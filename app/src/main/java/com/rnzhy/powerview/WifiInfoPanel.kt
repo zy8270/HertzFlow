@@ -147,7 +147,9 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
         row("标准 / 安全", listOfNotNull(link.protocol?.substringAfter(" · ") ?: ap?.standard, link.security).joinToString(" · "))
         row("频段 / 带宽", listOfNotNull(band?.removeSuffix("G")?.plus(" GHz"),
             ap?.bandwidth?.takeUnless { it == "—" }?.let { "$it MHz" }).joinToString(" · "))
-        row("接收 / 发送", metric("接收 Mbps", "Mbps") + " / " + metric("发送 Mbps", "Mbps"))
+        row("链路收 / 发", metric("接收 Mbps", "Mbps") + " / " + metric("发送 Mbps", "Mbps"))
+        fun rate(key: String) = metrics[key]?.let { it.metricText(key) + " Mbps" } ?: "—"
+        row("下行 / 上行", rate(WIFI_DOWN) + " / " + rate(WIFI_UP))
         row("IPv4", link.ipv4)
         row("IPv6", link.ipv6)
         row("IPv6 网关", link.gateway6)

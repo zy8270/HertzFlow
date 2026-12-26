@@ -42,7 +42,6 @@ import kotlinx.coroutines.launch
 class ChargingPowerService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "powerview_foreground"
         private const val CHANNEL_NAME = "功率记录"
         const val NOTIFICATION_ID = 1001
 
@@ -303,11 +302,19 @@ class ChargingPowerService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
 
+    // 保留升级用户已配置的通知权限和静音设置。
+    private val powerChannelId by lazy {
+        val legacy = packageName.substringAfterLast('.') + "_foreground"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            getSystemService(NotificationManager::class.java).getNotificationChannel(legacy) != null
+        ) legacy else "hertzflow_foreground"
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
-            CHANNEL_ID,
+            powerChannelId,
             CHANNEL_NAME,
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
@@ -355,7 +362,7 @@ class ChargingPowerService : Service() {
         // 动作文案写"点了会怎样"，比只写"悬浮窗"更好判断当前状态
         val overlayLabel = if (Prefs.settings.value.overlayEnabled) "关闭悬浮窗" else "开启悬浮窗"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, powerChannelId)
             .setSmallIcon(R.drawable.ic_stat_power)
             .setContentTitle("功率记录中")
             .setContentText(contentText)
@@ -437,7 +444,7 @@ class ChargingPowerService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         wakeLock = pm.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
-            "powerView:sampling",
+            "HertzFlow:sampling",
         ).apply {
             setReferenceCounted(false)
             runCatching { acquire(24L * 60 * 60 * 1000) }

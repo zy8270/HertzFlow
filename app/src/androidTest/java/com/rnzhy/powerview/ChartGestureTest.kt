@@ -13,7 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.platform.testTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.rnzhy.powerview.ui.theme.PowerViewTheme
+import com.rnzhy.powerview.ui.theme.HertzFlowTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,7 +52,7 @@ class ChartGestureTest {
         var zooms = 0
         val samples = sampleList()
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = samples,
                     windowMs = lastWindow,
@@ -88,7 +88,7 @@ class ChartGestureTest {
         var zooms = 0
         val samples = sampleList()
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = samples,
                     windowMs = lastWindow,
@@ -123,7 +123,7 @@ class ChartGestureTest {
         var panSum = 0L
         val samples = sampleList()
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = samples,
                     windowMs = 300_000L,
@@ -148,7 +148,7 @@ class ChartGestureTest {
         var gestures = 0
         val samples = sampleList()
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = samples,
                     windowMs = 300_000L,
@@ -186,7 +186,7 @@ class ChartGestureTest {
     fun emptyWindow_stillAcceptsPan() {
         var panSum = 0L
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = emptyList(),
                     windowMs = 300_000L,
@@ -212,7 +212,7 @@ class ChartGestureTest {
             set(java.util.Calendar.MILLISECOND, 0)
         }.timeInMillis
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = emptyList(), windowMs = 3_600_000L, panOffsetMs = 0,
                     scale = DisplayScale.Identity, metrics = emptySet(),
@@ -231,7 +231,7 @@ class ChartGestureTest {
         }
         var selected: PowerSample? = null
         rule.setContent {
-            PowerViewTheme {
+            HertzFlowTheme {
                 PowerChart(
                     samples = samples, windowMs = 60_000L, panOffsetMs = 1_000L,
                     scale = DisplayScale.Identity, metrics = emptySet(), locked = true,

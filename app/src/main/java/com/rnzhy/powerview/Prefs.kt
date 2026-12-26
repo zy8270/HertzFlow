@@ -209,7 +209,7 @@ object Prefs {
     const val MIN_WINDOW_MS = 30_000L
     const val MAX_WINDOW_MS = 24 * 60 * 60_000L
 
-    private const val NAME = "powerview_prefs"
+    private const val NAME = "hertzflow_prefs"
     private const val KEY_DUAL_CELL = "dual_cell"
     private const val KEY_UNIT_MA = "current_unit_ma"
     private const val KEY_OVERLAY = "overlay_enabled"
@@ -242,7 +242,13 @@ object Prefs {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
-        _settings.value = read(ctx)
+        val current = prefs()
+        val previousName = ctx.packageName.substringAfterLast('.') + "_prefs"
+        val previous = if (current.all.isEmpty()) ctx.getSharedPreferences(previousName, Context.MODE_PRIVATE) else null
+        val migrate = previous != null && previous.all.isNotEmpty()
+        val loaded = read(if (migrate) requireNotNull(previous) else current)
+        if (migrate) save(loaded)
+        _settings.value = loaded
     }
 
     private fun prefs(): android.content.SharedPreferences {
@@ -344,7 +350,10 @@ object Prefs {
         val next = transform(_settings.value)
         if (next == _settings.value) return
         _settings.value = next
-        if (!persist) return
+        if (persist) save(next)
+    }
+
+    private fun save(next: AppSettings) {
         prefs().edit {
             putBoolean(KEY_DUAL_CELL, next.dualCell)
             putBoolean(KEY_UNIT_MA, next.currentUnitMa)
@@ -373,8 +382,7 @@ object Prefs {
         }
     }
 
-    private fun read(context: Context): AppSettings {
-        val p = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    private fun read(p: android.content.SharedPreferences): AppSettings {
         val stored = p.getStringSet(KEY_METRICS, null)
             ?.mapNotNull { name -> Metric.entries.firstOrNull { it.name == name } }
             ?.toSet()

@@ -127,7 +127,12 @@ internal fun ColumnScope.SignalHome(
         else -> "实时预览 · ${settings.rates.signal.label}采样"
     }
     val wifiPage = tab == 2 && !listMode
-    val link = if (wifiPage) rememberWifiConnection() else null
+    val connection = if (wifiPage) rememberWifiConnection() else null
+    val link = if (connection?.radio != null && radio != null && selected == null &&
+        connection.radio.status == radio.status && connection.radio.details == radio.details) {
+        val rates = radio.values.filterKeys { it == WIFI_DOWN || it == WIFI_UP }
+        connection.copy(radio = connection.radio.copy(values = connection.radio.values + rates))
+    } else connection
     val scan = if (wifiPage) rememberWifiScan(fine && enabled) else null
     val disconnected = wifiPage && link?.connected != true
     RecordingStatusRow(status, recording, onToggleRecording)
@@ -273,7 +278,7 @@ internal fun ColumnScope.SignalHome(
     if (file != null && !remove) AlertDialog(onDismissRequest = { managed = null },
         containerColor = C.PanelAlt, title = { Text(file.signalStart.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
         text = { Text("整次信号记录 · 包含所有信号源", color = C.TextDim) },
-        confirmButton = { SignalAction("导出 CSV") { export.launch("signal-" + file.nameWithoutExtension + ".csv") } },
+        confirmButton = { SignalAction("导出 CSV") { export.launch("HertzFlow-signal-" + file.nameWithoutExtension + ".csv") } },
         dismissButton = { SignalAction("删除记录", coral) { remove = true } })
     if (remove && file != null) AlertDialog(onDismissRequest = { remove = false },
         containerColor = C.PanelAlt, titleContentColor = Color.White, textContentColor = C.Text,
@@ -296,6 +301,11 @@ internal fun SignalAction(label: String, tint: Color = C.PowerLine, click: () ->
 }
 
 internal fun Double.metricText(key: String) = when (key) {
+    WIFI_DOWN, WIFI_UP -> when {
+        this == 0.0 -> "0"
+        this < 0.001 -> "<0.001"
+        else -> String.format(Locale.US, if (this < 1.0) "%.3f" else "%.2f", this)
+    }
     "速度 km/h", "精度 m", "海拔 m", "方向 °" -> String.format(Locale.US, "%.1f", this)
     else -> display()
 }
@@ -309,7 +319,7 @@ private val cellKeys = listOf("SS-RSRP dBm", "SS-RSRQ dB", "SS-SINR dB",
 
 internal fun signalKeys(tab: Int, seen: Set<String>): List<String> {
     val order = when (tab) {
-        2 -> listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps")
+        2 -> listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", WIFI_DOWN, WIFI_UP)
         3 -> listOf("速度 km/h", "精度 m", "海拔 m", "方向 °", "可见卫星", "参与定位", "纬度 °", "经度 °")
         else -> cellKeys
     }
@@ -575,8 +585,10 @@ private fun SignalPlot(
     val strength = remember(series) {
         signalAxis(series.filterKeys { it.endsWith(" dBm") }.values.flatten().filterNotNull(), true)
     }
-    val other = remember(series) {
-        signalAxis(series.filterKeys { !it.endsWith(" dBm") }.values.flatten().filterNotNull(), false)
+    val other = remember(series, tab) {
+        val numbers = series.filterKeys { !it.endsWith(" dBm") }.values.flatten().filterNotNull()
+        if (tab == 2 && numbers.isNotEmpty()) SignalAxis(0.0, (numbers.max() * 1.08).coerceAtLeast(0.01))
+        else signalAxis(numbers, false)
     }
     val dual = strength != null && other != null
     val units = series.filter { (k, v) -> !k.endsWith(" dBm") && v.any { it != null } }
@@ -596,13 +608,13 @@ private fun SignalPlot(
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (onLatest != null) {
                 Text("回到最新", color = C.PowerLine, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(6.dp))
+                    modifier = Modifier.padding(start = 4.dp, end = if (dual) 4.dp else 0.dp).clip(RoundedCornerShape(6.dp))
                         .background(C.PowerLine.copy(alpha = .12f))
                         .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onLatest)
                         .padding(horizontal = 10.dp))
             }
-            // 两侧等宽，单轴和没有样本的历史时段也能居中返回。
-            if (dual || onLatest != null) Text(if (dual) units else "",
+            // 双轴等宽留出居中按钮，单轴或空窗口让按钮贴右。
+            if (dual) Text(units,
                 modifier = Modifier.weight(1f), color = C.Type, textAlign = TextAlign.End,
                 fontSize = 11.sp, lineHeight = 18.sp, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

@@ -8,6 +8,43 @@ import java.io.StringWriter
 import kotlin.io.path.createTempDirectory
 
 class SignalArchiveTest {
+    @Test fun wifiUsesElapsedMillisecondsAndRejectsCounterDiscontinuities() {
+        val rate = WifiTraffic()
+        assertTrue(rate.update(WifiCounters("a", 0, 0, 0)).isEmpty())
+        assertEquals(mapOf(WIFI_DOWN to 8.0, WIFI_UP to 2.0),
+            rate.update(WifiCounters("a", 250, 250000, 62500)))
+        assertEquals(0.0, rate.update(WifiCounters("a", 380, 250000, 62500))[WIFI_UP])
+        assertTrue(rate.update(WifiCounters("b", 400, 999999, 999999)).isEmpty())
+        assertTrue(rate.update(WifiCounters("b", 500, 50, 0)).isEmpty())
+        assertTrue(rate.update(WifiCounters("b", 500, 60, 10)).isEmpty())
+        assertTrue(rate.update(WifiCounters("b", 510, -1, -1)).isEmpty())
+        assertTrue(rate.update(WifiCounters("b", 520, 90, 900)).isEmpty())
+        assertTrue(rate.update(null).isEmpty())
+        assertTrue(rate.update(WifiCounters("b", 660, 900, 9000)).isEmpty())
+    }
+
+    @Test fun wifiHistoryRetainsBothPeaksAndJsonIncludesHiddenRates() {
+        val dir = createTempDirectory().toFile()
+        try {
+            val file = File(dir, "1000.jsonl")
+            file.bufferedWriter().use { out ->
+                repeat(10) { i ->
+                    val radio = Radio("Wi-Fi", "AP", values = mapOf("RSSI dBm" to -60.0,
+                        WIFI_DOWN to if (i == 4) 25.0 else 0.0, WIFI_UP to if (i == 7) 11.5 else 0.0))
+                    out.appendLine(SignalFrame(1000L + 100 * i, "Wi-Fi", List(3) { radio }).encode())
+                }
+            }
+            val window = ChartTimeline(1000, 1900)
+            val files = listOf(file)
+            val chart = files.chartFrames(window, 2, 1000)
+            assertEquals(listOf(1000L, 1400L, 1700L, 1900L), chart.map { it.time })
+            val out = StringWriter()
+            assertEquals(10, SignalExport(2, window, setOf("RSSI dBm"), null, chart, files).write(out))
+            val samples = JSONObject(out.toString()).getJSONArray("samples")
+            assertEquals(11.5, samples.getJSONObject(7).getJSONObject("metrics").getDouble(WIFI_UP), 0.001)
+        } finally { dir.deleteRecursively() }
+    }
+
     private fun frame(ms: Long, dbm: Double = -99.0) =
         SignalFrame(ms, "移动网络", listOf(Radio("卡1", "服务中", values = mapOf("SS-RSRP dBm" to dbm))))
 

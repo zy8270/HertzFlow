@@ -32,7 +32,7 @@ class WifiSpectrumTest {
 
     @Test fun archivedFrequencyDoesNotReappearInChart() {
         val keys = signalKeys(2, setOf("频率 MHz", "RSSI dBm"))
-        assertEquals(listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps"), keys)
+        assertEquals(listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", "下行 Mbps", "上行 Mbps"), keys)
         assertEquals(6, wifiChannel(2437))
     }
 

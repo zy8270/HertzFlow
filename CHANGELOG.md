@@ -1,6 +1,12 @@
-# 更新日志
+# 赫兹律动 · HertzFlow 更新日志
 
-[返回使用说明](README.md) · [全部发布版本](https://github.com/zy8270/powerView/releases)
+[返回使用说明](README.md) · [全部发布版本](https://github.com/zy8270/HertzFlow/releases)
+
+## [v2.4.1](https://github.com/zy8270/HertzFlow/releases/tag/v2.4.1) · 构建 87 · 2026-12-27
+
+- 应用中文名改为「赫兹律动」，英文名为 HertzFlow。项目主页、更新入口、系统快捷设置和导出文件名同步更新。保留原包名及签名，支持覆盖升级。
+- Wi-Fi 新增实际下行和上行网速曲线，支持顶部读数、伪息屏、历史记录及 JSON、CSV 导出。
+- 信号曲线顶部的「回到最新」在有右轴单位时居中，单轴或没有数据时靠右。电池和插座曲线布局保持不变。
 
 ## v2.4.0 · 构建 85 · 2026-12-27
 
@@ -24,7 +30,7 @@
 - 卡 1、卡 2、Wi-Fi 和定位可独立排序。定位自动排序时，无速度或低于 10 km/h 优先显示天空图。
 - 电池、插座和信号分别设置采样间隔，范围 0.1～3.0 秒，步长 0.1 秒。实际更新频率取决于系统和设备。
 
-## [v2.4.0](https://github.com/zy8270/powerView/releases/tag/v2.4.0) · 2026-12-26
+## [v2.4.0](https://github.com/zy8270/HertzFlow/releases/tag/v2.4.0) · 2026-12-26
 
 - 首页「设备」新增信号采集，支持双卡、Wi-Fi、服务小区和邻区信息。点按指标可切换曲线，强度和质量使用不同纵轴。
 - 新增定位时速曲线和 GNSS 天空图，显示卫星旗帜、编号和参与定位情况，北斗统计排在首位。
@@ -32,7 +38,7 @@
 - 悬浮窗跟随信号源，显示信号格与 dBm，定位时显示时速或精度。
 - 首次选择信号源并满足定位条件后默认记录。经纬度需单独开启。系统未提供的指标留空。
 
-## [v2.3.7](https://github.com/zy8270/powerView/releases/tag/v2.3.7) · 2026-12-15
+## [v2.3.7](https://github.com/zy8270/HertzFlow/releases/tag/v2.3.7) · 2026-12-15
 
 ### 曲线与统计
 
@@ -56,20 +62,20 @@
 
 **v2.3.7（61）** 适用于 Android 7.0 及以上的 arm64-v8a 设备，可覆盖安装 v2.3.6 正式版。采样文件格式保持不变。
 
-安装包为 `powerView-2.3.7-arm64-v8a.apk`。可在 [v2.3.7 发布页](https://github.com/zy8270/powerView/releases/tag/v2.3.7) 核对 SHA-256 和 MD5。
+可在 [v2.3.7 发布页](https://github.com/zy8270/HertzFlow/releases/tag/v2.3.7) 核对 SHA-256 和 MD5。
 
-## [v2.3.6](https://github.com/zy8270/powerView/releases/tag/v2.3.6) · 2026-12-01
+## [v2.3.6](https://github.com/zy8270/HertzFlow/releases/tag/v2.3.6) · 2026-12-01
 
 - 插座实时读数缺失时，通知栏回退到该设备最后一条记录。无直接功率读数时可用电压与电流估算。
 - 型号规格获取失败后允许重试。单台设备的采样异常不再中断其他设备。
 - 修复后台启动时账号和设备记录器未完成初始化的问题。
 
-## [v2.3.5](https://github.com/zy8270/powerView/releases/tag/v2.3.5) · 2026-12-01
+## [v2.3.5](https://github.com/zy8270/HertzFlow/releases/tag/v2.3.5) · 2026-12-01
 
 - 优化长历史记录的读取、曲线刷新与旧文件迁移，降低冷启动卡顿和闪退的概率。
 - 实时模式上锁后仍跟随新数据。锁定历史时保持起止时间不变，解锁时再判断是否需要回到实时。锁定时切换时长会回到最新时段。
 
-## [v2.3.4](https://github.com/zy8270/powerView/releases/tag/v2.3.4) · 2026-11-30
+## [v2.3.4](https://github.com/zy8270/HertzFlow/releases/tag/v2.3.4) · 2026-11-30
 
 - 新增快捷设置磁贴、逐台设备记录开关、通知栏悬浮窗开关和检查更新入口。
 - 通知栏跟随当前设备显示状态与功率。关闭全部记录后暂停保活。
