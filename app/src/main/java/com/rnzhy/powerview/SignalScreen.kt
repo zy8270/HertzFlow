@@ -92,12 +92,15 @@ internal fun ColumnScope.SignalHome(
         if (!recording) {
             (ctx as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 ctx.signalFrames(gps).collect {
-                    preview = (preview + it).takeLast(900)
+                    preview = preview.withSample(it)
                 }
             }
         }
     }
-    val samples = if (recording) live else preview
+    val allSamples = if (recording) live else preview
+    val samples = remember(allSamples, tab) {
+        if (tab == 2) allSamples else allSamples.filterNot { it.trafficOnly }
+    }
     val fine = ctx.allowed(ACCESS_FINE_LOCATION)
     val phone = ctx.allowed(READ_PHONE_STATE)
     val enabled = ctx.locationOn()
@@ -643,17 +646,25 @@ private fun SignalPlot(
                     val axis = (if (key.endsWith(" dBm")) strength else other) ?: return@forEach
                     val color = lines.getValue(key)
                     var last: Offset? = null
+                    var prior: SignalFrame? = null
+                    val rate = isThroughput(key)
+                    val rateGap = 1750L + 2 * ((window.endMs - window.startMs) / 600)
                     values.forEachIndexed { i, value ->
+                        val frame = data[i]
+                        if (!rate && frame.trafficOnly) return@forEachIndexed
+                        if (rate && prior != null && !prior!!.canJoinTraffic(frame, rateGap)) last = null
+                        if (rate && value == null) return@forEachIndexed
                         val point = value?.let {
                             Offset(x(data[i].time), size.height * axis.y(it))
                         }
                         if (point != null) {
                             val previous = last
-                            if (previous != null && data[i].segment == data[i-1].segment && data[i].time - data[i-1].time <= gap)
+                            if (previous != null && prior?.segment == frame.segment && frame.time - prior!!.time <= gap)
                                 drawLine(color, previous, point, 1.6.dp.toPx())
                             else drawCircle(color, 2.dp.toPx(), point)
                             if (data[i].time == selected) drawCircle(color, 3.dp.toPx(), point)
                         }
+                        prior = frame
                         last = point
                     }
                 }

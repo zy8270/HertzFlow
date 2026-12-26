@@ -18,6 +18,11 @@ internal fun Context.signalDir() = File(noBackupFilesDir, "signals").apply { mkd
 internal fun Long.signalTime(pattern: String = "HH:mm:ss") =
     SimpleDateFormat(pattern, Locale.US).format(Date(this))
 
+internal fun List<SignalFrame>.withSample(frame: SignalFrame): List<SignalFrame> {
+    val rows = this + frame
+    return (if (isNotEmpty() && last().time > frame.time) rows.sortedBy { it.time } else rows).takeLast(900)
+}
+
 internal fun SignalFrame.encode() = JSONArray().put(time).put(network).apply {
     radios.forEach {
         val radio = JSONArray().put(it.name).put(it.status).put(it.details).put(JSONObject(it.values))
@@ -103,7 +108,7 @@ internal fun Context.exportSignals(file: File, uri: Uri) {
         row(listOf("时间", "时间戳(ms)", "网络", "来源", "状态", "详情") + keys)
         file.frames { frame ->
             val time = frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS")
-            frame.radios.forEach { r ->
+            frame.radios.filter { it.name.isNotEmpty() }.forEach { r ->
                 row(listOf(time, frame.time.toString(), frame.network, r.name, r.status, r.fullDetails()) +
                     keys.map { r.values[it]?.toString().orEmpty() })
             }
@@ -186,11 +191,25 @@ class SignalService : Service() {
             try {
                 val file = File(signalDir(), name)
                 file.bufferedWriter().use { writer ->
-                    signalFrames(coordinates).collect {
-                        writer.write(it.encode())
+                    // 蜂窝低谷要到下个信号点才能确认。先显示测速点，按时间顺序落盘。
+                    val pending = mutableListOf<SignalFrame>()
+                    fun write(frame: SignalFrame) {
+                        writer.write(frame.encode())
                         writer.newLine()
-                        writer.flush()
-                        recent.value = (recent.value + it.copy(segment = startedAt)).takeLast(900)
+                    }
+                    try {
+                        signalFrames(coordinates).collect { frame ->
+                            if (frame.trafficOnly) pending.add(frame)
+                            else {
+                                while (pending.isNotEmpty() && pending.first().time <= frame.time)
+                                    write(pending.removeAt(0))
+                                write(frame)
+                                writer.flush()
+                            }
+                            recent.value = recent.value.withSample(frame.copy(segment = startedAt))
+                        }
+                    } finally {
+                        pending.forEach(::write)
                     }
                 }
             } catch (e: CancellationException) {

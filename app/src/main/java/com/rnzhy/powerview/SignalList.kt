@@ -27,7 +27,7 @@ internal data class SignalPage(val rows: List<SignalFrame>, val cursor: Long)
 
 // Scan backwards on line boundaries so a long session need not be decoded into memory.
 // A partial final line from an interrupted recording can be skipped.
-internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: Int = 150): SignalPage {
+internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: Int = 150, tab: Int = 2): SignalPage {
     val rows = ArrayList<SignalFrame>()
     var bucket = if (before == Long.MAX_VALUE) Long.MAX_VALUE else before.signalBucket(interval)
     RandomAccessFile(this, "r").use { input ->
@@ -45,7 +45,7 @@ internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: 
                 if (last > i + 1) {
                     val line = String(bytes, i + 1, last - i - 1, Charsets.UTF_8)
                     val frame = runCatching { decodeSignal(line) }.getOrNull()
-                    if (frame != null && frame.time.signalBucket(interval) < bucket) {
+                    if (frame != null && (tab == 2 || !frame.trafficOnly) && frame.time.signalBucket(interval) < bucket) {
                         bucket = frame.time.signalBucket(interval)
                         rows += frame
                     }
@@ -62,13 +62,13 @@ internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: 
 
 internal data class SignalCursor(val index: Int, val end: Long = Long.MAX_VALUE)
 
-internal fun List<File>.signalPage(cursor: SignalCursor, before: Long, interval: Long, limit: Int = 150):
+internal fun List<File>.signalPage(cursor: SignalCursor, before: Long, interval: Long, limit: Int = 150, tab: Int = 2):
     Pair<List<SignalFrame>, SignalCursor> {
     val rows = mutableListOf<SignalFrame>()
     var next = cursor
     while (next.index in indices && rows.size < limit) {
         val f = get(next.index)
-        val page = if (f.isFile) f.signalPage(next.end, rows.lastOrNull()?.time ?: before, interval, limit - rows.size)
+        val page = if (f.isFile) f.signalPage(next.end, rows.lastOrNull()?.time ?: before, interval, limit - rows.size, tab)
             else SignalPage(emptyList(), 0L)
         rows.addAll(page.rows)
         next = if (page.cursor > 0L) next.copy(end = page.cursor) else SignalCursor(next.index - 1)
@@ -82,8 +82,8 @@ internal fun SignalList(
     modifier: Modifier, onDetails: (SignalFrame) -> Unit,
 ) {
     var fullscreen by remember { mutableStateOf(false) }
-    var cursor by remember(files, interval) { mutableStateOf(SignalCursor(files.lastIndex)) }
-    var past by remember(files, interval) { mutableStateOf(emptyList<SignalFrame>()) }
+    var cursor by remember(files, interval, tab) { mutableStateOf(SignalCursor(files.lastIndex)) }
+    var past by remember(files, interval, tab) { mutableStateOf(emptyList<SignalFrame>()) }
     val rows = remember(samples, interval, past) {
         (samples.asReversed() + past).distinctBy { it.time.signalBucket(interval) }
     }
@@ -97,12 +97,12 @@ internal fun SignalList(
             (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 6
         }
     }
-    LaunchedEffect(files, interval, loadMore, cursor) {
+    LaunchedEffect(files, interval, tab, loadMore, cursor) {
         if (!loadMore || cursor.index < 0) return@LaunchedEffect
         val before = rows.lastOrNull()?.time ?: Long.MAX_VALUE
         val start = cursor
         val (batch, next) = withContext(Dispatchers.IO) {
-            try { files.signalPage(start, before, interval) }
+            try { files.signalPage(start, before, interval, tab = tab) }
             catch (_: java.io.IOException) { emptyList<SignalFrame>() to SignalCursor(-1) }
         }
         past = past + batch

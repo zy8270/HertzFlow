@@ -74,6 +74,7 @@ internal fun List<File>.chartFrames(
     for (file in intersecting(window)) {
         if (!file.isFile) continue
         file.signalRange(window, check) { frame ->
+            if (tab != 2 && frame.trafficOnly) return@signalRange
             val prev = last
             if (prev != null && (prev.time / bucketMs != frame.time / bucketMs ||
                     frame.time - prev.time > SAMPLE_GAP_MS)) flush()

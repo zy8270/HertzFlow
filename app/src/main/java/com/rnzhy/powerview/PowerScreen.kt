@@ -2223,7 +2223,7 @@ private fun ChartSettings(settings: AppSettings) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (dialog == "采样频率") {
-                    Text("0.1～3.0 秒，每格 0.1 秒，松手保存", color = CodeColors.TextDim, fontSize = 12.sp)
+                    Text("0.1～3.0 秒，每格 0.1 秒，松手保存\nWi-Fi 实际上下行固定每秒采样一次", color = CodeColors.TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
                     SamplingRow("本机电池", settings.rates.battery, Prefs::setBatteryRate)
                     SamplingRow("开关插座", settings.rates.plug, Prefs::setPlugRate)

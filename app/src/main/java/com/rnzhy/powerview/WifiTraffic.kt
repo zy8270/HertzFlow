@@ -25,6 +25,43 @@ internal fun ConnectivityManager.wifiLink(): Pair<Network, NetworkCapabilities>?
 
 internal data class WifiCounters(val source: String, val ms: Long, val rx: Long, val tx: Long)
 
+// 两个时钟共享起点，正常调度抖动不累积，休眠后不补采。
+internal class SampleClock {
+    var due = 0L
+        private set
+
+    fun tick(now: Long, period: Long): Boolean {
+        if (now < due) return false
+        due = if (due == 0L || now - due >= period / 2) now + period else due + period
+        return true
+    }
+}
+
+internal fun isThroughput(key: String) = key == WIFI_DOWN || key == WIFI_UP
+
+// 保留旧记录的四个固定槽位。单独的测速点不重复写入 SIM、RSSI 或定位值。
+internal val SignalFrame.trafficOnly get() = radios.size == 4 && radios[0].name.isEmpty() &&
+    radios[1].name.isEmpty() && radios[3].name.isEmpty() && radios[2].name == "Wi-Fi"
+
+internal fun SignalFrame.signalOnly(): SignalFrame {
+    val wifi = radios[2]
+    if (wifi.values.keys.none(::isThroughput)) return this
+    return copy(radios = radios.toMutableList().apply {
+        this[2] = wifi.copy(values = wifi.values.filterKeys { !isThroughput(it) })
+    })
+}
+
+internal fun SignalFrame.canJoinTraffic(next: SignalFrame, maxGap: Long): Boolean =
+    segment == next.segment && next.time - time in 0..maxGap &&
+        radios[2].status == next.radios[2].status && radios[2].details == next.radios[2].details
+
+internal fun Radio.trafficPoint(time: Long, network: String): SignalFrame? {
+    val rates = values.filterKeys(::isThroughput)
+    if (rates.isEmpty()) return null
+    val blank = Radio("", "")
+    return SignalFrame(time, network, listOf(blank, blank, copy(values = rates), blank))
+}
+
 internal class WifiTraffic {
     private var previous: WifiCounters? = null
     private var latest = emptyMap<String, Double>()

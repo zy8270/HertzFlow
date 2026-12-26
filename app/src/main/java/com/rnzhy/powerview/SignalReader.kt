@@ -291,7 +291,13 @@ private class SignalReader(private val app: Context) : LocationListener {
     private val wifiTraffic = WifiTraffic()
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
 
-    private fun wifi(scheduled: Boolean): Radio {
+    fun wifi(scheduled: Boolean): Radio = runCatching { readWifi(scheduled) }.getOrElse {
+        wifiTraffic.update(null)
+        Radio("Wi-Fi", "读取受限")
+    }
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    private fun readWifi(scheduled: Boolean): Radio {
         val w = app.getSystemService(WifiManager::class.java)
         val enabled = w?.isWifiEnabled == true
         val i = if (enabled) w?.connectionInfo else null
@@ -403,7 +409,7 @@ private class SignalReader(private val app: Context) : LocationListener {
                 else -> runCatching { slot(sub, subs.size == 1, fine) }
                     .getOrElse { Radio("卡${slotIndex+1}", "系统未提供卡槽信息") }
             }
-        } + runCatching { wifi(scheduled) }.getOrElse { wifiTraffic.update(null); Radio("Wi-Fi", "读取受限") } +
+        } + wifi(scheduled) +
             when {
                 !locating -> Radio("定位", "卫星测速已关闭")
                 !fine -> Radio("定位", "需要精确位置权限并开启系统定位")
@@ -416,22 +422,38 @@ private class SignalReader(private val app: Context) : LocationListener {
 internal fun Context.signalFrames(gps: Boolean, allowSpeed: Boolean = true) = flow {
     val reader = SignalReader(applicationContext)
     try {
-        var next = 0L
+        val signals = SampleClock()
+        val traffic = SampleClock()
         val dips = SignalDips()
         while (currentCoroutineContext().isActive) {
             val start = SystemClock.elapsedRealtime()
             val interval = Prefs.settings.value.rates.signal.intervalMs
-            val frame = reader.read(gps, allowSpeed && SignalService.measureSpeed.value, interval, start >= next)
-            // 实时值不经过文件写入和定时采样队列。
-            SignalService.latest.value = frame
-            if (start >= next) {
-                next = start + interval
-                dips.finish(frame).forEach { emit(it) }
-                emit(frame)
+            val signalDue = signals.tick(start, interval)
+            val trafficDue = traffic.tick(start, 1000L)
+            if (trafficDue && !signalDue) {
+                val wifi = reader.wifi(true)
+                val time = System.currentTimeMillis()
+                SignalService.latest.value?.let { previous ->
+                    val old = previous.signalOnly()
+                    val source = old.radios[2]
+                    val current = if (source.status == wifi.status && source.details == wifi.details)
+                        source.copy(values = source.values + wifi.values.filterKeys(::isThroughput))
+                    else wifi
+                    SignalService.latest.value = old.copy(radios = old.radios.toMutableList().apply { this[2] = current })
+                    wifi.trafficPoint(time, old.network)?.let { emit(it) }
+                }
             } else {
-                dips.observe(frame)
+                val live = reader.read(gps, allowSpeed && SignalService.measureSpeed.value, interval, trafficDue)
+                SignalService.latest.value = live
+                val frame = if (trafficDue) live else live.signalOnly()
+                if (signalDue) {
+                    dips.finish(frame).forEach { emit(it) }
+                    emit(frame)
+                } else {
+                    dips.observe(frame)
+                }
             }
-            reader.awaitUpdate(next - SystemClock.elapsedRealtime())
+            reader.awaitUpdate(minOf(signals.due, traffic.due) - SystemClock.elapsedRealtime())
         }
     } finally {
         reader.close()

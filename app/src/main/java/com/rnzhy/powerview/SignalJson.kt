@@ -55,8 +55,11 @@ internal data class SignalExport(
         out.write(snapshot?.pageJson(tab)?.toString() ?: "null")
         out.write(",\"samples\":[")
         var count = 0
+        var lastTime = Long.MIN_VALUE
         fun append(frame: SignalFrame) {
             if (frame.time !in window.startMs..window.endMs || tab !in frame.radios.indices) return
+            if (tab != 2 && frame.trafficOnly) return
+            lastTime = frame.time
             if (count++ > 0) out.write(",")
             out.write(frame.pageJson(tab).toString())
         }
@@ -65,7 +68,7 @@ internal data class SignalExport(
             file.signalRange(window) { frame -> append(sky[frame.time] ?: frame) }
         }
         // 未写入文件的预览位于历史之后，不能再追加来自文件的抽样点。
-        visible.filter { it.segment == 0L }.forEach(::append)
+        visible.filter { it.segment == 0L || (it.trafficOnly && it.time > lastTime) }.forEach(::append)
         out.write("],\"count\":$count}")
         return count
     }

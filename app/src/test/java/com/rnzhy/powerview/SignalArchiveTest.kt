@@ -8,6 +8,39 @@ import java.io.StringWriter
 import kotlin.io.path.createTempDirectory
 
 class SignalArchiveTest {
+    @Test fun separateTrafficClockSurvivesCallbacksAndSlowSignals() {
+        for (period in 100L..3000L step 100L) {
+            val traffic = SampleClock()
+            val signals = SampleClock()
+            val times = (100L..6100L step 10L)
+            assertEquals((100L..6100L step 1000L).toList(), times.filter { traffic.tick(it, 1000L) })
+            assertEquals((100L..6100L step period).toList(), times.filter { signals.tick(it, period) })
+        }
+    }
+
+    @Test fun sparseTrafficPointsKeepRealZeroAndDoNotDuplicateOtherReadings() {
+        val radio = Radio("Wi-Fi", "AP", "BSSID", mapOf("RSSI dBm" to -60.0, WIFI_UP to 0.0, WIFI_DOWN to 2.0))
+        val point = decodeSignal(radio.trafficPoint(1000, "Wi-Fi")!!.encode())
+        assertTrue(point.trafficOnly)
+        assertEquals(mapOf(WIFI_UP to 0.0, WIFI_DOWN to 2.0), point.radios[2].values)
+        val full = SignalFrame(1300, "Wi-Fi", List(4) { radio }).signalOnly()
+        assertEquals(mapOf("RSSI dBm" to -60.0), full.radios[2].values)
+        assertTrue(point.canJoinTraffic(full, 1750))
+        assertFalse(point.canJoinTraffic(full.copy(segment = 1), 1750))
+        assertFalse(point.canJoinTraffic(full.copy(time = 3000), 1750))
+        assertFalse(point.canJoinTraffic(full.copy(radios = List(4) { radio.copy(status = "other") }), 1750))
+        assertEquals(listOf(point, full), listOf(full).withSample(point))
+        val file = File.createTempFile("wifi", ".jsonl")
+        try {
+            file.writeText(point.encode() + "\n" + full.encode() + "\n")
+            val window = ChartTimeline(900, 2000)
+            assertEquals(listOf(1300L), listOf(file).chartFrames(window, 3, 1).map { it.time })
+            assertEquals(1, file.signalPage(Long.MAX_VALUE, Long.MAX_VALUE, 1, tab = 0).rows.size)
+            assertEquals(1, SignalExport(0, window, emptySet(), null, emptyList(), listOf(file)).write(StringWriter()))
+            assertEquals(2, SignalExport(2, window, emptySet(), null, emptyList(), listOf(file)).write(StringWriter()))
+        } finally { file.delete() }
+    }
+
     @Test fun wifiUsesElapsedMillisecondsAndRejectsCounterDiscontinuities() {
         val rate = WifiTraffic()
         assertTrue(rate.update(WifiCounters("a", 0, 0, 0)).isEmpty())
