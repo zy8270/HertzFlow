@@ -445,23 +445,13 @@ private fun SignalChart(
     val content: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (loading) "读取中…" else if (tab == 3) "定位曲线" else "信号曲线", color = muted, fontSize = 12.sp)
-                Spacer(Modifier.weight(1f))
-                if (offset > 0 || selected != null) {
-                    Text("回到最新", color = C.PowerLine, fontSize = 13.sp,
-                        modifier = Modifier.clickable { offset = 0; frozenEnd = null; select(null) })
-                } else {
-                    val hint = when {
-                        locked -> "已锁定 · 滑动读数"
-                        latest - first <= span -> "已显示全部 · 双指缩放"
-                        else -> "右滑看历史 · 左滑回最新"
-                    }
-                    Text(hint, color = muted, fontSize = 11.sp)
-                }
-            }
             SignalPlot(visible, tab, lines, window, selected, locked, interactive,
-                if (expanded) 290 else 176, maxSpan, adjust) { time ->
+                if (expanded) 290 else 176, maxSpan, adjust, loading,
+                onLatest = if (offset > 0 || selected != null || frozenEnd != null) ({
+                    offset = 0L
+                    frozenEnd = null
+                    select(null)
+                }) else null) { time ->
                 select(time?.let { t -> visible.firstOrNull { it.time == t } })
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -576,7 +566,8 @@ private fun AxisLabels(axis: SignalAxis, right: Boolean, tint: Color) {
 private fun SignalPlot(
     data: List<SignalFrame>, tab: Int, lines: Map<String, Color>, window: ChartTimeline,
     selected: Long?, locked: Boolean, interactive: Boolean, height: Int,
-    maxSpan: Long, adjust: (ChartGesture) -> Unit, select: (Long?) -> Unit,
+    maxSpan: Long, adjust: (ChartGesture) -> Unit, loading: Boolean,
+    onLatest: (() -> Unit)?, select: (Long?) -> Unit,
 ) {
     val series = remember(data, tab, lines) {
         lines.keys.associateWith { k -> data.map { it.radios[tab].values[k] } }
@@ -597,9 +588,25 @@ private fun SignalPlot(
     val inspect by rememberUpdatedState<(Long?) -> Unit> { target ->
         select(target?.let { time -> data.minByOrNull { abs(it.time - time) }?.time })
     }
-    if (left != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(if (strength != null) "信号强度 · dBm" else units, color = if (strength != null) C.PowerLine else muted, fontSize = 11.sp)
-        if (dual) Text(units, color = C.Type, fontSize = 11.sp)
+    if (left != null || onLatest != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (strength != null) "信号强度 · dBm" else units,
+                modifier = Modifier.weight(1f), color = if (strength != null) C.PowerLine else muted,
+                fontSize = 11.sp, lineHeight = 18.sp, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (onLatest != null) {
+                Text("回到最新", color = C.PowerLine, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp).clip(RoundedCornerShape(6.dp))
+                        .background(C.PowerLine.copy(alpha = .12f))
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onLatest)
+                        .padding(horizontal = 10.dp))
+            }
+            // 两侧等宽，单轴和没有样本的历史时段也能居中返回。
+            if (dual || onLatest != null) Text(if (dual) units else "",
+                modifier = Modifier.weight(1f), color = C.Type, textAlign = TextAlign.End,
+                fontSize = 11.sp, lineHeight = 18.sp, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
     }
     Row(Modifier.fillMaxWidth().height(height.dp)) {
         if (left != null) AxisLabels(left, false, if (strength != null) C.PowerLine else muted)
@@ -640,7 +647,11 @@ private fun SignalPlot(
                 }
                 selected?.let { drawLine(C.Text, Offset(x(it), 0f), Offset(x(it), size.height)) }
             }
-            if (left == null) Text(if (lines.isEmpty()) "点按下方指标显示曲线" else "所选指标暂无数据",
+            if (left == null) Text(when {
+                lines.isEmpty() -> "点按下方指标显示曲线"
+                loading -> "读取中…"
+                else -> "所选指标暂无数据"
+            },
                 color = C.Text, fontSize = 13.sp)
         }
         if (dual) AxisLabels(other, true, C.Type)
