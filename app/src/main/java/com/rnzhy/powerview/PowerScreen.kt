@@ -157,7 +157,7 @@ private fun loadChartData(
  * 全部数据源都关掉 → 撤掉心跳闹钟/Job，APP 被杀掉不再自动拉起（省电，用户要求）；
  * 重新打开任意一个 → 把保活排回去。`userStopped` 不受影响（那是通知栏「停止」的临时标记）。
  */
-private fun syncKeepAliveAfterToggle(context: Context) {
+internal fun syncKeepAliveAfterToggle(context: Context) {
     if (PowerKeepAlive.shouldBeRunning(context)) {
         PowerKeepAlive.scheduleHeartbeat(context)
         PowerKeepAlive.scheduleJob(context)
@@ -201,6 +201,30 @@ fun PowerScreen(
 ) {
     val ctx = LocalContext.current
     val settings by Prefs.settings.collectAsState()
+    val signalSelected = settings.signalSelected
+    var signalGps by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(SignalService.recording.value && SignalService.coordinates)
+    }
+    val signalPermissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        SignalService.resumeIfEnabled(ctx, signalGps)
+    }
+    val toggleSignal = {
+        if (SignalService.recording.value) {
+            SignalService.stop(ctx)
+            signalGps = false
+        } else {
+            Prefs.setRecordSignal(true)
+            when {
+                !ctx.allowed(android.Manifest.permission.ACCESS_FINE_LOCATION) ->
+                    signalPermissions.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                        android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.READ_PHONE_STATE))
+                !ctx.locationOn() -> ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                else -> SignalService.resumeIfEnabled(ctx, signalGps)
+            }
+        }
+    }
     val foreground by PowerState.appForeground.collectAsState()
     val liveInfo by PowerState.info.collectAsState()
     val running by PowerRecorder.running.collectAsState()
@@ -226,7 +250,7 @@ fun PowerScreen(
     val activeRecording = running && (activePlug == null || activePlug.did !in settings.disabledPlugs)
 
     val sourceId = activePlug?.did
-    val visible = foreground && !chartObscured
+    val visible = foreground && !chartObscured && !signalSelected
     // 只观察选中设备。其它插座写入时不应触发当前图表和列表的磁盘查询。
     val sourceVersion by produceState(0, sourceId, visible) {
         if (!visible) return@produceState
@@ -468,8 +492,8 @@ fun PowerScreen(
                 PowerTopBar(
                     // 标题 = 当前设备名 + 采样通道小标签（LAN / 云端 / 离线）。
                     // 纯文字展示，不是选择器；设备切换仍在下面那行「设备：xx ▾」。
-                    title = activePlug?.let { it.name.ifEmpty { it.model } } ?: "功率计",
-                    titleTag = activePlug?.let { plugLiveMap[it.did]?.transport },
+                    title = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "功率计",
+                    titleTag = if (signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport },
                     titleTagColor = when (plugLive?.transport) {
                         "LAN" -> CodeColors.Charging
                         "云端" -> CodeColors.Type
@@ -497,147 +521,155 @@ fun PowerScreen(
                         )
                         .padding(horizontal = 16.dp),
                 ) {
-                    StatusBar(recording = activeRecording)
-
-                    if (activePlug == null) {
-                        PowerHeadline(
-                            info = liveInfo,
-                            onClick = onEnterAod,
-                            aodEnabled = activeRecording,
-                        )
-                    } else {
-                        PlugHeadline(
-                            device = activePlug,
-                            live = plugLive,
-                            fallbackSample = chartData.latestSample,
-                            onClick = onEnterAod,
-                            aodEnabled = activeRecording,
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    // ---------------- 数据源下拉 + 视图切换（同一行） ----------------
-                    // 设备名标题与数据源横栏信息重复，合并为一个「设备：xx ▼」下拉，
-                    // 点开列出全部数据源（本机电池 + 各插座），多设备时也能放下。
-                    // 标题栏只写「功率计」，设备选择留在这里（用户要求改回原位）。
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 下拉**始终渲染**：记录开关现在住在里面，没有插座时也要能
-                        // 单独开关本机电池的记录（只显示「本机电池」一行）。
-                        Box(Modifier.weight(1f).padding(end = 8.dp)) {
-                            SourceDropdown(
-                                label = activePlug?.let { it.name.ifEmpty { it.model } } ?: "本机电池",
-                                plugs = plugDevices,
-                                liveMap = plugLiveMap,
-                                selectedDid = activePlug?.did ?: "",
-                                onSelect = { did -> Prefs.setMiActiveDid(did) },
-                                batteryRecording = settings.recordBattery,
-                                isPlugRecording = { did -> did !in settings.disabledPlugs },
-                                onToggleBattery = {
-                                    Prefs.setRecordBattery(!settings.recordBattery)
-                                    syncKeepAliveAfterToggle(ctx)
-                                },
-                                onTogglePlug = { did ->
-                                    Prefs.setPlugRecording(did, did in settings.disabledPlugs)
-                                    syncKeepAliveAfterToggle(ctx)
+                    val sourceRow: @Composable () -> Unit = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f).padding(end = 8.dp)) {
+                                SourceDropdown(
+                                    label = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "本机电池",
+                                    plugs = plugDevices,
+                                    liveMap = plugLiveMap,
+                                    selectedDid = activePlug?.did ?: "",
+                                    onSelect = { did -> Prefs.setMiActiveDid(did) },
+                                    signalSelected = signalSelected,
+                                    onSelectSignal = {
+                                        Prefs.selectSignal()
+                                        SignalService.resumeIfEnabled(ctx, signalGps)
+                                    },
+                                    onToggleSignal = toggleSignal,
+                                    batteryRecording = settings.recordBattery,
+                                    isPlugRecording = { did -> did !in settings.disabledPlugs },
+                                    onToggleBattery = {
+                                        Prefs.setRecordBattery(!settings.recordBattery)
+                                        syncKeepAliveAfterToggle(ctx)
+                                    },
+                                    onTogglePlug = { did ->
+                                        Prefs.setPlugRecording(did, did in settings.disabledPlugs)
+                                        syncKeepAliveAfterToggle(ctx)
+                                    },
+                                )
+                            }
+                            SegmentedToggle(
+                                options = listOf("曲线", "列表"),
+                                selectedIndex = if (settings.viewMode == ViewMode.CHART) 0 else 1,
+                                onSelect = {
+                                    Prefs.setViewMode(if (it == 0) ViewMode.CHART else ViewMode.LIST)
                                 },
                             )
                         }
-                        SegmentedToggle(
-                            options = listOf("曲线", "列表"),
-                            selectedIndex = if (settings.viewMode == ViewMode.CHART) 0 else 1,
-                            onSelect = {
-                                Prefs.setViewMode(if (it == 0) ViewMode.CHART else ViewMode.LIST)
-                            },
-                        )
                     }
-                    Spacer(Modifier.height(10.dp))
+                    if (signalSelected) {
+                        SignalHome(sourceRow, settings, interactive = chartInteractive, gps = signalGps,
+                            onGpsChange = { signalGps = it }, onToggleRecording = toggleSignal)
+                    } else {
+                        StatusBar(recording = activeRecording)
 
-                    // 列表模式要把剩余高度全给列表（不能再让外层滚动）。
-                    // weight 必须是 ColumnScope 的直接子项，所以包一层 Box；
-                    // 列表模式下 Box 同时 fillMaxSize，否则它按内容收缩、内部 weight 失效。
-                    // 曲线模式保持 wrapContent，让外层 verticalScroll 正常工作。
-                    Box(
-                        Modifier.enterPanel(settings.viewMode to sourceId).then(
-                            if (settings.viewMode == ViewMode.LIST) Modifier.weight(1f).fillMaxSize() else Modifier
-                        )
-                    ) {
-                        key(sourceId, recordsGeneration) {
-                            when (settings.viewMode) {
-                                ViewMode.CHART -> {
-                                    // 可勾选按钮 = 数据源**支持**的指标全集（与开关状态无关，
-                                    // 否则关掉一条曲线按钮就直接消失了）；实际画哪些线 =
-                                    // 用户勾选 ∩ 设备支持。电池源支持全集即 Togglable。
-                                    val profile = plugProfiles[activePlug?.did ?: ""]
-                                    val supported = if (activePlug == null) {
-                                        Metric.Togglable.toSet()
-                                    } else {
-                                        buildSet {
-                                            if ((profile?.voltagePiid ?: 0) > 0) add(Metric.VOLTAGE)
-                                            if ((profile?.electricCurrentPiid ?: 0) > 0) add(Metric.CURRENT)
-                                            if ((profile?.temperaturePiid ?: 0) > 0) add(Metric.TEMPERATURE)
-                                        }
-                                    }
-                                    val chartMetrics = if (activePlug == null) {
-                                        settings.metrics
-                                    } else {
-                                        settings.metrics intersect supported
-                                    }
-                                    ChartCard(
-                                        data = chartData,
-                                        windowMs = windowMs,
-                                        scale = if (activePlug == null) scale else DisplayScale.Identity,
-                                        metrics = chartMetrics,
-                                        metricCandidates = Metric.Togglable.filter { it in supported },
-                                        recordedText = "已记录${formatSpan(chartData.spanMinutes)}",
-                                        plugSource = activePlug != null,
-                                        interactive = chartInteractive,
-                                        plugSwitchOn = plugLive?.switchOn,
-                                        plugSwitching = plugSwitching,
-                                        onTogglePlugSwitch = togglePlugSwitch,
-                                        panOffsetMs = panOffsetMs,
-                                        locked = locked,
-                                        onToggleLock = { toggleLock() },
-                                        onFullscreen = {
-                                            // 进全屏自动上锁（只是禁止拖动，曲线照常走）；
-                                            // 这个锁只属于全屏，退出时撤销，不影响竖屏状态。
-                                            if (!locked) {
-                                                frozenEndMs =
-                                                    if (panOffsetMs > 0L) System.currentTimeMillis() - panOffsetMs
-                                                    else 0L
-                                                lockIdleAtMs = System.currentTimeMillis()
-                                                locked = true
-                                                fullscreenAutoLocked = true
+                        if (activePlug == null) {
+                            PowerHeadline(
+                                info = liveInfo,
+                                onClick = onEnterAod,
+                                aodEnabled = activeRecording,
+                            )
+                        } else {
+                            PlugHeadline(
+                                device = activePlug,
+                                live = plugLive,
+                                fallbackSample = chartData.latestSample,
+                                onClick = onEnterAod,
+                                aodEnabled = activeRecording,
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        sourceRow()
+                        Spacer(Modifier.height(10.dp))
+
+                        // 列表模式要把剩余高度全给列表（不能再让外层滚动）。
+                        // weight 必须是 ColumnScope 的直接子项，所以包一层 Box；
+                        // 列表模式下 Box 同时 fillMaxSize，否则它按内容收缩、内部 weight 失效。
+                        // 曲线模式保持 wrapContent，让外层 verticalScroll 正常工作。
+                        Box(
+                            Modifier.enterPanel(settings.viewMode to sourceId).then(
+                                if (settings.viewMode == ViewMode.LIST) Modifier.weight(1f).fillMaxSize() else Modifier
+                            )
+                        ) {
+                            key(sourceId, recordsGeneration) {
+                                when (settings.viewMode) {
+                                    ViewMode.CHART -> {
+                                        // 可勾选按钮 = 数据源**支持**的指标全集（与开关状态无关，
+                                        // 否则关掉一条曲线按钮就直接消失了）；实际画哪些线 =
+                                        // 用户勾选 ∩ 设备支持。电池源支持全集即 Togglable。
+                                        val profile = plugProfiles[activePlug?.did ?: ""]
+                                        val supported = if (activePlug == null) {
+                                            Metric.Togglable.toSet()
+                                        } else {
+                                            buildSet {
+                                                if ((profile?.voltagePiid ?: 0) > 0) add(Metric.VOLTAGE)
+                                                if ((profile?.electricCurrentPiid ?: 0) > 0) add(Metric.CURRENT)
+                                                if ((profile?.temperaturePiid ?: 0) > 0) add(Metric.TEMPERATURE)
                                             }
-                                            fullscreen = true
-                                        },
-                                        onWindowSelect = { ms -> selectWindow(ms) },
-                                        onGesture = { onChartGesture(it) },
-                                        onInspect = { onInspectSample(it) },
-                                        hint = chartHint,
+                                        }
+                                        val chartMetrics = if (activePlug == null) {
+                                            settings.metrics
+                                        } else {
+                                            settings.metrics intersect supported
+                                        }
+                                        ChartCard(
+                                            data = chartData,
+                                            windowMs = windowMs,
+                                            scale = if (activePlug == null) scale else DisplayScale.Identity,
+                                            metrics = chartMetrics,
+                                            metricCandidates = Metric.Togglable.filter { it in supported },
+                                            recordedText = "已记录${formatSpan(chartData.spanMinutes)}",
+                                            plugSource = activePlug != null,
+                                            interactive = chartInteractive,
+                                            plugSwitchOn = plugLive?.switchOn,
+                                            plugSwitching = plugSwitching,
+                                            onTogglePlugSwitch = togglePlugSwitch,
+                                            panOffsetMs = panOffsetMs,
+                                            locked = locked,
+                                            onToggleLock = { toggleLock() },
+                                            onFullscreen = {
+                                                // 进全屏自动上锁（只是禁止拖动，曲线照常走）；
+                                                // 这个锁只属于全屏，退出时撤销，不影响竖屏状态。
+                                                if (!locked) {
+                                                    frozenEndMs =
+                                                        if (panOffsetMs > 0L) System.currentTimeMillis() - panOffsetMs
+                                                        else 0L
+                                                    lockIdleAtMs = System.currentTimeMillis()
+                                                    locked = true
+                                                    fullscreenAutoLocked = true
+                                                }
+                                                fullscreen = true
+                                            },
+                                            onWindowSelect = { ms -> selectWindow(ms) },
+                                            onGesture = { onChartGesture(it) },
+                                            onInspect = { onInspectSample(it) },
+                                            hint = chartHint,
+                                        )
+                                    }
+
+                                    ViewMode.LIST -> SampleList(
+                                        version = sourceVersion,
+                                        scale = if (activePlug == null) scale else DisplayScale.Identity,
+                                        unitMa = settings.currentUnitMa && activePlug == null,
+                                        intervalMs = settings.listIntervalMs,
+                                        plugDid = activePlug?.did,
+                                        modifier = Modifier.fillMaxSize(),
+                                        onRequestFullscreen = { listFullscreen = true },
                                     )
                                 }
-
-                                ViewMode.LIST -> SampleList(
-                                    version = sourceVersion,
-                                    scale = if (activePlug == null) scale else DisplayScale.Identity,
-                                    unitMa = settings.currentUnitMa && activePlug == null,
-                                    intervalMs = settings.listIntervalMs,
-                                    plugDid = activePlug?.did,
-                                    modifier = Modifier.fillMaxSize(),
-                                    onRequestFullscreen = { listFullscreen = true },
-                                )
                             }
                         }
-                    }
 
+                    }
                     Spacer(Modifier.height(16.dp))
                 }
 
                 // ---------------- 调试日志：置底、可折叠 ----------------
                 // 开关关掉后连标题都不再出现
                 AnimatedVisibility(
-                    visible = settings.showDebugPanel,
+                    visible = !signalSelected && settings.showDebugPanel,
                     enter = expandVertically(tween(PANEL_MS)) + fadeIn(tween(CONTROL_MS)),
                     exit = shrinkVertically(tween(PANEL_MS)) + fadeOut(tween(CONTROL_MS)),
                 ) {
@@ -742,7 +774,7 @@ fun PowerScreen(
  * 系统返回键同样退出。
  */
 @Composable
-private fun ListFullscreen(
+internal fun ListFullscreen(
     onExit: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -1036,6 +1068,9 @@ private fun SourceDropdown(
     onSelect: (String) -> Unit,
     /** 本机电池是否在记录。 */
     batteryRecording: Boolean,
+    signalSelected: Boolean,
+    onSelectSignal: () -> Unit,
+    onToggleSignal: () -> Unit,
     /** 某台插座是否在记录。 */
     isPlugRecording: (String) -> Boolean,
     onToggleBattery: () -> Unit,
@@ -1158,7 +1193,7 @@ private fun SourceDropdown(
                     ) {
                         MenuRow(
                             text = "本机电池",
-                            selected = selectedDid.isEmpty(),
+                            selected = !signalSelected && selectedDid.isEmpty(),
                             recording = batteryRecording,
                             onToggleRecording = onToggleBattery,
                             onClick = {
@@ -1166,11 +1201,22 @@ private fun SourceDropdown(
                                 onSelect("")
                             },
                         )
+                        val recordingSignal by SignalService.recording.collectAsState()
+                        MenuRow(
+                            text = "信号采集",
+                            selected = signalSelected,
+                            recording = recordingSignal,
+                            onToggleRecording = onToggleSignal,
+                            onClick = {
+                                expanded = false
+                                onSelectSignal()
+                            },
+                        )
                         plugs.forEach { plug ->
                             val online = liveMap[plug.did]?.transport?.let { it != "离线" } ?: false
                             MenuRow(
                                 text = plug.name.ifEmpty { plug.model },
-                                selected = plug.did == selectedDid,
+                                selected = !signalSelected && plug.did == selectedDid,
                                 dotColor = if (online) CodeColors.Charging
                                 else CodeColors.TextDim.copy(alpha = 0.5f),
                                 recording = isPlugRecording(plug.did),
@@ -1211,6 +1257,7 @@ private fun MenuRow(
             .clickable(
                 onClick = onClick,
             )
+            .heightIn(min = 36.dp)
             .padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1225,7 +1272,7 @@ private fun MenuRow(
         }
         Text(
             text = text,
-            color = motionColor(if (selected) CodeColors.Accent else CodeColors.Text),
+            color = motionColor(if (selected) CodeColors.PowerLine else CodeColors.Text),
             fontSize = 12.5.sp,
             maxLines = 1,
             modifier = Modifier.weight(1f),
@@ -1664,30 +1711,35 @@ private fun SampleList(
             }
             // 展示间隔：改成和曲线一样的时间选择器（折叠下拉），右下角是全屏按钮。
             // 原来是七个并排 chip，加了 5分/10分 之后一行放不下，也容易点错。
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(CodeColors.PanelAlt.copy(alpha = 0.5f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IntervalPickerButton(
-                    intervalMs = intervalMs,
-                    onSelect = { Prefs.setListInterval(it) },
-                    options = ListIntervals,
-                )
-                Spacer(Modifier.weight(1f))
-                FullscreenButton(
-                    fullscreen = fullscreen,
-                    onToggle = if (fullscreen) onExitFullscreen else onRequestFullscreen,
-                )
-            }
+            SampleListControls(intervalMs, fullscreen, if (fullscreen) onExitFullscreen else onRequestFullscreen)
         }
     }
 }
 
 @Composable
-private fun ListHeaderCell(text: String, width: androidx.compose.ui.unit.Dp) {
+internal fun SampleListControls(intervalMs: Long, fullscreen: Boolean, onToggleFullscreen: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(CodeColors.PanelAlt.copy(alpha = 0.5f))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IntervalPickerButton(
+            intervalMs = intervalMs,
+            onSelect = { Prefs.setListInterval(it) },
+            options = ListIntervals,
+        )
+        Spacer(Modifier.weight(1f))
+        FullscreenButton(
+            fullscreen = fullscreen,
+            onToggle = onToggleFullscreen,
+        )
+    }
+}
+
+@Composable
+internal fun ListHeaderCell(text: String, width: androidx.compose.ui.unit.Dp) {
     Text(
         text = text,
         modifier = Modifier.width(width),
@@ -1700,7 +1752,7 @@ private fun ListHeaderCell(text: String, width: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun ListCell(
+internal fun ListCell(
     text: String,
     width: androidx.compose.ui.unit.Dp,
     color: Color,
@@ -2154,7 +2206,7 @@ private fun SettingsPanel(
                         ) {
                             Text(
                                 text = mode.label,
-                                color = motionColor(if (selected) CodeColors.Accent else CodeColors.Text),
+                                color = motionColor(if (selected) CodeColors.PowerLine else CodeColors.Text),
                                 fontSize = 13.sp,
                                 maxLines = 1,
                             )

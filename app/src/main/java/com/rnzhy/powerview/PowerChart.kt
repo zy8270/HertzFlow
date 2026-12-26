@@ -769,57 +769,72 @@ fun MetricToggles(
             // 未选中也用同一套配色，否则放电时按钮颜色和曲线对不上。
             // 按钮里是小字，用比曲线亮一档的 uiColor。
             val color = CodeColors.metricUiColor(metric, current?.charging ?: true)
-            val labelColor = motionColor(if (on) color else CodeColors.TextDim)
             val value = current?.valueOf(metric, scale)
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(motionColor(if (on) color.copy(alpha = 0.16f) else CodeColors.PanelAlt))
-                    .clickable(
-                        onClick = { onToggle(metric) },
-                    )
-                    // 上下留白不对称是有意的：字体行盒在字形下方多留了一点空间，
-                    // 视觉上文字偏上、底边距偏大，所以顶部多给 2dp 把文字压下来，
-                    // 让视觉重心落在按钮正中。
-                    .padding(top = 5.dp, bottom = 3.dp, start = 2.dp, end = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(width = 8.dp, height = 3.dp)
-                            .background(
-                                motionColor(if (on) color else CodeColors.TextDim.copy(alpha = 0.35f)),
-                                RoundedCornerShape(1.5.dp),
-                            ),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "${metric.label} ${metric.unit}",
-                        color = labelColor,
-                        fontSize = 11.sp,
-                        lineHeight = 12.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        style = tightTextStyle,
-                    )
-                }
-                Text(
-                    text = if (value == null || value.isNaN()) "--" else formatValue(value, metric),
-                    color = motionColor(if (on) CodeColors.Text else CodeColors.TextDim.copy(alpha = 0.55f)),
-                    fontSize = 14.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                    lineHeight = 15.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                    style = tightTextStyle,
-                )
-            }
+            CurveToggle(
+                label = "${metric.label} ${metric.unit}",
+                reading = if (value == null || value.isNaN()) "--" else formatValue(value, metric),
+                color = color, on = on, modifier = Modifier.weight(1f),
+                onToggle = { onToggle(metric) },
+            )
         }
+    }
+}
+
+@Composable
+internal fun CurveToggle(
+    label: String,
+    reading: String,
+    color: Color,
+    on: Boolean,
+    modifier: Modifier,
+    onToggle: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(motionColor(if (on) color.copy(alpha = 0.16f) else CodeColors.PanelAlt))
+            .clickable(
+                onClick = onToggle,
+            )
+            // 上下留白不对称是有意的：字体行盒在字形下方多留了一点空间，
+            // 视觉上文字偏上、底边距偏大，所以顶部多给 2dp 把文字压下来，
+            // 让视觉重心落在按钮正中。
+            .padding(top = 5.dp, bottom = 3.dp, start = 2.dp, end = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(width = 8.dp, height = 3.dp)
+                    .background(
+                        if (on) color else CodeColors.TextDim.copy(alpha = 0.35f),
+                        RoundedCornerShape(1.5.dp),
+                    ),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = label,
+                color = motionColor(if (on) color else Color(0xFFB6BDC7)),
+                fontSize = 11.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                softWrap = false,
+                style = tightTextStyle,
+            )
+        }
+        Text(
+            text = reading,
+            color = motionColor(if (on) CodeColors.Text else Color(0xFFB6BDC7)),
+            fontSize = 14.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+            lineHeight = 15.sp,
+            maxLines = 1,
+            softWrap = false,
+            style = tightTextStyle,
+        )
     }
 }
 

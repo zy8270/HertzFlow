@@ -70,6 +70,7 @@ fun WindowPickerButton(
     windowMs: Long,
     onSelect: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    maxWindowMs: Long = Long.MAX_VALUE,
     /** 正方形模式：只显示时间图标、宽度 = 高度（全屏页竖排按钮要求同尺寸）。 */
     square: Boolean = false,
 ) {
@@ -110,13 +111,13 @@ fun WindowPickerButton(
             onDismissRequest = { expanded = false },
             containerColor = CodeColors.PanelAlt,
         ) {
-            ChartWindow.entries.forEach { w ->
+            ChartWindow.entries.filter { it.millis <= maxWindowMs }.forEach { w ->
                 val selected = w.millis == windowMs
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = w.label,
-                            color = if (selected) CodeColors.Accent else CodeColors.Text,
+                            color = if (selected) CodeColors.PowerLine else CodeColors.Text,
                             fontSize = 12.5.sp,
                             maxLines = 1,
                         )
@@ -374,7 +375,7 @@ fun IntervalPickerButton(
                     text = {
                         Text(
                             text = label,
-                            color = if (selected) CodeColors.Accent else CodeColors.Text,
+                            color = if (selected) CodeColors.PowerLine else CodeColors.Text,
                             fontSize = 12.5.sp,
                             maxLines = 1,
                         )

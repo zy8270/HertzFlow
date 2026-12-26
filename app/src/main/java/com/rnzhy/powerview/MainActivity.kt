@@ -37,6 +37,11 @@ import com.rnzhy.powerview.ui.theme.PowerViewTheme
 
 class MainActivity : ComponentActivity() {
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == "openSignal") Prefs.selectSignal()
+    }
+
     private val requestNotifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { startSampling() }
@@ -49,6 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         Prefs.init(this)
+        if (savedInstanceState == null && intent.action == "openSignal") Prefs.selectSignal()
         PowerRecorder.init(this)
         MiAccount.init(this)
         PlugManager.init(this)
@@ -181,7 +187,10 @@ class MainActivity : ComponentActivity() {
     /** 每次回到前台都确保采样服务活着（用户没主动停止时）。 */
     override fun onResume() {
         super.onResume()
-        if (!Prefs.settings.value.userStopped) startSampling()
+        if (!Prefs.settings.value.userStopped) {
+            startSampling()
+            SignalService.resumeIfEnabled(this)
+        }
     }
 
     private fun startSampling() {

@@ -26,7 +26,7 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal data class OverlayReading(val text: String, val charging: Boolean, val plug: Boolean)
+internal data class OverlayReading(val text: String, val charging: Boolean, val plug: Boolean, val signal: SignalReading? = null)
 
 /** 由服务在后台解析，插座离线时只读同一台设备的最后一条记录。 */
 internal fun overlayReading(settings: AppSettings, info: PowerInfo?, live: Map<String, PlugLive>): OverlayReading {
@@ -53,6 +53,7 @@ internal class PowerOverlayView @JvmOverloads constructor(
         color = Color.argb(230, 255, 255, 255)
     }
     private val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val signalBars = SignalBars()
     private var reading = initial
     private var paddingPx = 0f
     private var digitWidth = 0f
@@ -81,7 +82,6 @@ internal class PowerOverlayView @JvmOverloads constructor(
         gapPx = 2f * dp
         digitWidth = ('0'..'9').maxOf { number.measureText(it.toString()) }
         decimalWidth = number.measureText(".")
-        unitWidth = maxOf(unit.measureText("W"), unit.measureText("+"), unit.measureText("-"))
         val line = unit.descent() - unit.ascent()
         baseline = 2f * dp + maxOf(-number.ascent(), line - unit.ascent())
         signBaseline = baseline - line
@@ -95,6 +95,8 @@ internal class PowerOverlayView @JvmOverloads constructor(
     }
 
     private fun updateWidth() {
+        unitWidth = reading.signal?.let { maxOf(unit.measureText(it.unit), unit.textSize * 1.6f) }
+            ?: maxOf(unit.measureText("W"), unit.measureText("+"), unit.measureText("-"))
         val text = reading.text
         var textWidth = 0f
         for (i in text.indices) {
@@ -110,7 +112,7 @@ internal class PowerOverlayView @JvmOverloads constructor(
 
     fun render(next: OverlayReading) {
         if (reading == next) return
-        val textChanged = reading.text != next.text
+        val textChanged = reading.text != next.text || reading.signal?.unit != next.signal?.unit
         reading = next
         if (textChanged) updateWidth()
         setReadout()
@@ -118,7 +120,8 @@ internal class PowerOverlayView @JvmOverloads constructor(
     }
 
     private fun setReadout() {
-        contentDescription = "${if (reading.charging) "+" else "-"}${reading.text} W"
+        contentDescription = reading.signal?.let { "${it.source} ${it.number} ${it.unit}" }
+            ?: "${if (reading.charging) "+" else "-"}${reading.text} W"
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -131,10 +134,19 @@ internal class PowerOverlayView @JvmOverloads constructor(
             if (textWidth > slotWidth) scale(slotWidth / textWidth, 1f, numberRight, baseline)
             drawText(reading.text, numberRight, baseline, number)
         }
-        unit.color = if (reading.charging) 0xFF6FD3FF.toInt() else 0xFFFF5252.toInt()
-        canvas.drawText(if (reading.charging) "+" else "-", unitCenter, signBaseline, unit)
+        val signal = reading.signal
+        if (signal != null) {
+            val half = unit.textSize * 0.8f
+            signalBars.count = signal.bars
+            signalBars.setBounds((unitCenter - half).roundToInt(), (signBaseline - unit.textSize).roundToInt(),
+                (unitCenter + half).roundToInt(), signBaseline.roundToInt())
+            signalBars.draw(canvas)
+        } else {
+            unit.color = if (reading.charging) 0xFF6FD3FF.toInt() else 0xFFFF5252.toInt()
+            canvas.drawText(if (reading.charging) "+" else "-", unitCenter, signBaseline, unit)
+        }
         unit.color = number.color
-        canvas.drawText("W", unitCenter, baseline, unit)
+        canvas.drawText(signal?.unit ?: "W", unitCenter, baseline, unit)
     }
 }
 

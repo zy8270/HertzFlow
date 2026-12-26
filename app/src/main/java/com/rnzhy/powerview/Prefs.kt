@@ -148,6 +148,9 @@ data class AppSettings(
     val userStopped: Boolean = false,
     /** 当前曲线数据源："" = 本机电池，否则为插座 did。 */
     val miActiveDid: String = "",
+    val signalSelected: Boolean = false,
+    // null 表示还没选择过信号源。只在首次选择时默认启用，之后尊重手动停录。
+    val recordSignal: Boolean? = null,
     /**
      * 本机电池是否记录。
      *
@@ -191,6 +194,8 @@ object Prefs {
     private const val KEY_LIST_INTERVAL = "list_interval_ms"
     private const val KEY_USER_STOPPED = "user_stopped"
     private const val KEY_MI_ACTIVE = "mi_active_did"
+    private const val KEY_SIGNAL_SELECTED = "signal_selected"
+    private const val KEY_RECORD_SIGNAL = "record_signal"
     private const val KEY_RECORD_BATTERY = "record_battery"
     private const val KEY_DISABLED_PLUGS = "disabled_plugs"
 
@@ -264,7 +269,11 @@ object Prefs {
     fun setUserStopped(stopped: Boolean) = update { it.copy(userStopped = stopped) }
 
     /** 切换曲线数据源（"" = 本机电池）。 */
-    fun setMiActiveDid(did: String) = update { it.copy(miActiveDid = did) }
+    fun setMiActiveDid(did: String) = update { it.copy(miActiveDid = did, signalSelected = false) }
+
+    fun selectSignal() = update { it.copy(signalSelected = true, recordSignal = it.recordSignal ?: true) }
+
+    fun setRecordSignal(enabled: Boolean) = update { it.copy(recordSignal = enabled) }
 
     /** 本机电池记录开关。 */
     fun setRecordBattery(enabled: Boolean) = update { it.copy(recordBattery = enabled) }
@@ -281,12 +290,12 @@ object Prefs {
     /** 是否**所有**数据源都被关掉了记录（此时要临时屏蔽极致保活）。 */
     fun allSourcesStopped(): Boolean {
         val s = _settings.value
-        return !s.recordBattery && s.disabledPlugs.containsAll(PlugManager.devices.value.map { it.did })
+        return !SignalService.recording.value && !s.recordBattery && s.disabledPlugs.containsAll(PlugManager.devices.value.map { it.did })
     }
 
     /** 一键全关：本机电池 + 全部插座。 */
     fun stopAllRecording() = update {
-        it.copy(recordBattery = false, disabledPlugs = PlugManager.devices.value.map { d -> d.did }.toSet())
+        it.copy(recordBattery = false, recordSignal = false, disabledPlugs = PlugManager.devices.value.map { d -> d.did }.toSet())
     }
 
     /** 一键全开：本机电池 + 全部插座。 */
@@ -317,6 +326,8 @@ object Prefs {
             putLong(KEY_LIST_INTERVAL, next.listIntervalMs)
             putBoolean(KEY_USER_STOPPED, next.userStopped)
             putString(KEY_MI_ACTIVE, next.miActiveDid)
+            putBoolean(KEY_SIGNAL_SELECTED, next.signalSelected)
+            next.recordSignal?.let { putBoolean(KEY_RECORD_SIGNAL, it) }
             putBoolean(KEY_RECORD_BATTERY, next.recordBattery)
             putStringSet(KEY_DISABLED_PLUGS, next.disabledPlugs)
         }
@@ -362,6 +373,8 @@ object Prefs {
             showDebugPanel = p.getBoolean(KEY_SHOW_DEBUG, true),
             userStopped = p.getBoolean(KEY_USER_STOPPED, false),
             miActiveDid = p.getString(KEY_MI_ACTIVE, "") ?: "",
+            signalSelected = p.getBoolean(KEY_SIGNAL_SELECTED, false),
+            recordSignal = if (p.contains(KEY_RECORD_SIGNAL)) p.getBoolean(KEY_RECORD_SIGNAL, false) else null,
             recordBattery = p.getBoolean(KEY_RECORD_BATTERY, true),
             disabledPlugs = p.getStringSet(KEY_DISABLED_PLUGS, null)?.toSet() ?: emptySet(),
         )

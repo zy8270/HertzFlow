@@ -240,7 +240,12 @@ class ChargingPowerService : Service() {
             }.distinctUntilChanged().collectLatest { visible ->
                 if (!visible) return@collectLatest
                 try {
-                    combine(Prefs.settings, PowerState.info, PlugManager.live, ::overlayReading)
+                    combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest) { settings, info, plugs, _ ->
+                        if (settings.signalSelected) {
+                            val signal = currentSignalReading()
+                            OverlayReading(signal.number, charging = false, plug = false, signal = signal)
+                        } else overlayReading(settings, info, plugs)
+                    }
                         .flowOn(Dispatchers.IO)
                         .collect { reading -> overlay.render(reading) }
                 } finally {
@@ -261,6 +266,21 @@ class ChargingPowerService : Service() {
      * 插座 live 快照，任何一边变化都重算一次正文（文案相同则不会真的 notify）。
      */
     private fun observeNotificationSource() {
+        // 停录后悬浮窗继续读实时值，但不写文件，也不请求定位坐标。
+        scope.launch {
+            combine(Prefs.settings, PowerState.appForeground, SignalService.recording) { s, foreground, recording ->
+                s.signalSelected && !foreground && !recording
+            }.distinctUntilChanged().collectLatest { preview ->
+                if (preview) signalFrames(false, allowSpeed = false).collect { SignalService.latest.value = it }
+            }
+        }
+        scope.launch {
+            SignalService.latest.collectLatest {
+                if (Prefs.settings.value.signalSelected) {
+                    updateNotification(PowerState.info.value)
+                }
+            }
+        }
         scope.launch {
             // 三路都只是"触发器"：设备切换、插座读数更新、设备清单刷新，
             // 任一变化就按当前状态重算正文（updateNotification 内部去重）。
@@ -366,6 +386,11 @@ class ChargingPowerService : Service() {
      * 通知栏是唯一没有其它界面可参照的地方，兜底必须和它们对齐。
      */
     private fun formatPower(info: PowerInfo?): String {
+        if (Prefs.settings.value.signalSelected) {
+            val reading = currentSignalReading()
+            val status = if (SignalService.recording.value) "记录中" else "实时"
+            return "${reading.source} · $status  ${reading.number} ${reading.unit}"
+        }
         val did = Prefs.settings.value.miActiveDid
         val device = if (did.isNotEmpty()) {
             PlugManager.devices.value.firstOrNull { it.did == did }
@@ -447,6 +472,7 @@ class ChargingPowerService : Service() {
      */
     private fun stopAllAndExit() {
         Prefs.stopAllRecording()
+        SignalService.stop(this)
         Prefs.setUserStopped(true)
         stopEverything()
         // 关掉界面：如果 App 正在前台，把任务栈移除；不在前台时这步是无害的
