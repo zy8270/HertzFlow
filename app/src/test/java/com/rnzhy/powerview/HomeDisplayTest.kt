@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeDisplayTest {
+    @Test fun hotspotCopyKeepsRowsAndIncludesOffscreenColumns() {
+        val ap = Hotspot("A中\nB\tC", "aa:bb:cc:dd:ee:ff", "厂商", -60, 2412, 20, 0, 0, "Wi-Fi 4", true)
+        val other = ap.copy(name = "another network", mac = "00:11:22:33:44:55")
+        val text = hotspotTableText(listOf(ap, other))
+        assertEquals(3, text.lines().size)
+        assertTrue(text.lines()[1].contains("A中 B C"))
+        assertTrue(text.lines()[2].contains(other.mac))
+        assertTrue(text.lines().last().endsWith("Wi-Fi 4"))
+        assertEquals(listOf("A中 B C", ap.mac, "厂商", "-60", "2412", "1", "20", "Wi-Fi 4"),
+            ap.copyText().split("\t"))
+    }
+
     @Test fun signalFullscreenUsesTheSelectedMetricAndSource() {
         val values = mapOf("SS-RSRP dBm" to -105.0, "SS-SINR dB" to 7.0)
         val sim = SignalReadout(1, values.keys.toList(), values, false)

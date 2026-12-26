@@ -104,12 +104,13 @@ internal fun WifiFilters.WifiSpectrum(view: ScanView, list: Boolean) {
             FilterChip("MAC", mac) { mac = !mac }
             FilterChip("AP", all) { all = !all; selected = null }
         }
-        Text(if (all) "每行一个接入点  ·  横滑查看更多" else "同名仅显示最强信号  ·  横滑查看更多",
+        Text(if (all) "每行一个接入点  ·  横滑查看更多 · 长按复制" else "同名仅显示最强信号  ·  横滑查看更多 · 长按复制",
             color = muted, fontSize = 10.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 4.dp))
         HotspotTable(rows, mac, focus) { selected = if (selected == it.mac) null else it.mac }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, select: (Hotspot) -> Unit) {
     val columns = listOf("名称", if (mac) "MAC" else "设备 / MAC", "强度 dBm", "频率 MHz", "信道", "带宽 MHz", "标准")
@@ -131,7 +132,9 @@ private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, sel
             }
         }
     }
-    Column(Modifier.horizontalScroll(scroll).width(widths.reduce { a,b -> a + b })) {
+    val menu = remember { WifiCopyMenu() }
+    menu.Display()
+    Column(menu.track(Modifier).horizontalScroll(scroll).width(widths.reduce { a,b -> a + b })) {
         for (i in -1 until rows.size) {
             val ap = rows.getOrNull(i)
             val tint = ap?.tint() ?: muted
@@ -143,7 +146,10 @@ private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, sel
                 else -> C.PanelAlt
             }
             Row(Modifier.fillMaxWidth().background(fill)
-                .then(if (ap != null) Modifier.clickable { select(ap) } else Modifier)
+                .then(if (ap != null) Modifier.combinedClickable(
+                    onClick = { select(ap) }, onLongClickLabel = "打开复制菜单",
+                    onLongClick = { menu.open("热点列表", hotspotTableText(rows), ap.copyText()) }
+                ) else Modifier)
                 .padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                 cells.forEachIndexed { j, text ->
                     Row(Modifier.width(widths[j]).padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {

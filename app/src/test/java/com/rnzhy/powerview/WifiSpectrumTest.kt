@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WifiSpectrumTest {
+    @Test fun headerSeparatesBandFromNegotiatedGeneration() {
+        assertEquals("2.4G", wifiBandTag(2437))
+        assertEquals("5G", wifiBandTag(5180))
+        assertEquals("6G", wifiBandTag(5935))
+        assertEquals("4", wifiGenerationTag("Wi-Fi 4 · 802.11n"))
+        assertEquals("5", wifiGenerationTag("Wi-Fi 5"))
+        assertEquals("6", wifiGenerationTag(wifiProtocol(android.net.wifi.ScanResult.WIFI_STANDARD_11AX, 2437)))
+        assertEquals("6E", wifiGenerationTag(wifiProtocol(android.net.wifi.ScanResult.WIFI_STANDARD_11AX, 5955)))
+        assertEquals("7", wifiGenerationTag("Wi-Fi 7"))
+        assertNull(wifiBandTag(null))
+        assertNull(wifiBandTag(0))
+        assertNull(wifiGenerationTag("802.11a/b/g"))
+        assertNull(wifiGenerationTag(null))
+    }
+
     @Test fun layoutFollowsLiveConnectionEvenWhileInspectingHistory() {
         fun signalPanels(wifi: Boolean, connected: Boolean, inspecting: Boolean) =
             (if (wifi) PanelPage.WIFI else PanelPage.SIM1).run { visible(decode(null), connected, inspecting, null) }

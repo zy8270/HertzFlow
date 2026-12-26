@@ -80,7 +80,7 @@ private fun PublicAddress(link: WifiConnection, result: String?, onResult: (Stri
     val scope = rememberCoroutineScope()
     var loading by remember(target, link.mac) { mutableStateOf(false) }
     Field("公网 / ISP", result)
-    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = copy, onLongClickLabel = "复制全部网络信息", onClick = {
+    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = copy, onLongClickLabel = "打开复制菜单", onClick = {
         if (loading) return@combinedClickable
         loading = true
         scope.launch {
@@ -101,6 +101,23 @@ private fun PublicAddress(link: WifiConnection, result: String?, onResult: (Stri
     }
 }
 
+internal fun wifiBandTag(mhz: Int?): String? = when (mhz) {
+    in 2400..2500 -> WifiBand.LOW.label
+    in 4900..5924 -> WifiBand.HIGH.label
+    in 5925..7125 -> WifiBand.SIX.label
+    else -> null
+}
+
+internal fun wifiGenerationTag(protocol: String?): String? =
+    protocol?.substringBefore(" · ")?.takeIf { it.startsWith("Wi-Fi ") }?.removePrefix("Wi-Fi ")
+
+@Composable
+private fun WifiTag(text: String, tint: androidx.compose.ui.graphics.Color) {
+    Text(text, Modifier.padding(start = 5.dp).background(tint.copy(alpha = .15f), RoundedCornerShape(5.dp))
+        .padding(horizontal = 6.dp, vertical = 2.dp), color = tint, fontSize = 11.sp,
+        lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+}
+
 @Composable
 internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: SignalFrame?) {
     val ctx = LocalContext.current
@@ -112,6 +129,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
     val frequency = metrics["频率 MHz"]?.toInt()
     fun metric(key: String, unit: String) = metrics[key]?.let { "${it.display()} $unit" } ?: "—"
     val ap = if (historic) null else scan.points.firstOrNull { it.mac.equals(link?.mac, true) }
+    val band = wifiBandTag(frequency ?: ap?.frequency)
     val ssid = radio?.status?.takeIf { it.isNotBlank() } ?: "名称受限"
     var publicInfo by remember(link?.network, link?.mac, ssid) { mutableStateOf<String?>(null) }
     val details = linkedMapOf<String, String>()
@@ -127,11 +145,8 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
         row("接入点", ap?.vendor)
         row("BSSID", link.mac)
         row("标准 / 安全", listOfNotNull(link.protocol?.substringAfter(" · ") ?: ap?.standard, link.security).joinToString(" · "))
-        row("频段 / 带宽", listOfNotNull(frequency?.let { when {
-            it < 2500 -> "2.4 GHz"
-            it < 5935 -> "5 GHz"
-            else -> "6 GHz"
-        } }, ap?.bandwidth?.takeUnless { it == "—" }?.let { "$it MHz" }).joinToString(" · "))
+        row("频段 / 带宽", listOfNotNull(band?.removeSuffix("G")?.plus(" GHz"),
+            ap?.bandwidth?.takeUnless { it == "—" }?.let { "$it MHz" }).joinToString(" · "))
         row("接收 / 发送", metric("接收 Mbps", "Mbps") + " / " + metric("发送 Mbps", "Mbps"))
         row("IPv4", link.ipv4)
         row("IPv6", link.ipv6)
@@ -141,8 +156,10 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
         row("私人 DNS", link.privateDns)
         row("网络接口", link.iface)
     } else return
-    val protocol = link?.protocol?.substringBefore(" · ") ?: ap?.standard
+    val protocol = if (historic) null else link?.protocol?.substringBefore(" · ") ?: ap?.standard
     val channel = frequency?.let { wifiChannel(it) }
+    val menu = remember { WifiCopyMenu() }
+    menu.Display()
     val copy: () -> Unit = {
         val summary = linkedMapOf("SSID" to ssid)
         if (!historic && link != null) {
@@ -158,16 +175,13 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
         summary.putAll(details)
         if (!historic) summary["公网 / ISP"] = if (link?.isDefault != true || link.network == null)
             "Wi-Fi 不是默认出口" else publicInfo ?: "未查询"
-        val clipboard = ctx.getSystemService(android.content.ClipboardManager::class.java)
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Wi-Fi 网络信息", wifiClipboard(summary)))
-        if (Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, "已复制全部网络信息",
-            android.widget.Toast.LENGTH_SHORT).show()
+        menu.open("Wi-Fi 网络信息", wifiClipboard(summary))
     }
     val action = if (expanded) "收起" else "展开"
-    Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp))
+    Column(menu.track(Modifier.fillMaxWidth()).background(C.Panel, RoundedCornerShape(10.dp))
         .semantics { stateDescription = if (historic) "历史" else if (expanded) "已展开" else "已收起" }
-        .combinedClickable(role = Role.Button, onLongClick = copy, onLongClickLabel = "复制全部网络信息",
-            onClickLabel = if (historic) "复制全部网络信息" else action + "网络信息",
+        .combinedClickable(role = Role.Button, onLongClick = copy, onLongClickLabel = "打开复制菜单",
+            onClickLabel = if (historic) "打开复制菜单" else action + "网络信息",
             onClick = {
                 if (historic) copy() else {
                     expanded = !expanded
@@ -176,8 +190,12 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
             })
         .padding(horizontal = 10.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(ssid, Modifier.weight(1f).padding(end = 6.dp), color = C.Text, fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Row(Modifier.weight(1f).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(ssid, Modifier.weight(1f, fill = false), color = C.Text, fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                band?.let { WifiTag(it, C.PowerLine) }
+                wifiGenerationTag(protocol)?.let { WifiTag(it, C.Type) }
+            }
             Text(if (historic) "历史 · 复制" else action + "详情", color = C.PowerLine, fontSize = 12.sp)
             if (!historic) Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = C.PowerLine,
                 modifier = Modifier.size(20.dp).turnTo(if (expanded) 180f else 0f))
