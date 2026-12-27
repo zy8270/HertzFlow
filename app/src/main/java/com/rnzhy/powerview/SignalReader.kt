@@ -27,6 +27,8 @@ internal data class Radio(
     val details: String = "",
     val values: Map<String, Double> = emptyMap(),
     val cells: List<CellRow> = emptyList(),
+    // 仅供实时悬浮窗使用。与系统开机时间同一时基，不落盘。
+    val measuredAtMs: Long? = null,
 )
 internal data class SkyPoint(val system: Int, val id: Int, val azimuth: Float,
     val elevation: Float, val strength: Float, val used: Boolean)
@@ -187,33 +189,43 @@ private class SignalReader(private val app: Context) : LocationListener {
             observation = SystemClock.elapsedRealtime() to points
         }
     }
-    private data class Update(val id: Int, val cells: List<CellInfo>?)
+    private data class Update(val id: Int, val cells: List<CellInfo>?, val strength: SignalStrength? = null)
+    private val strengths = mutableMapOf<Int, SignalStrength>()
     private val updates = Channel<Update>(Channel.BUFFERED)
     private val cells = mutableMapOf<Int, List<CellInfo>>()
     private val requested = mutableMapOf<Int, Long>()
     private val listeners = mutableMapOf<Int, Pair<TelephonyManager, PhoneStateListener>>()
     private var registeredIds = emptySet<Int>()
     private var listenForCells = false
+    private val retryAfter = mutableMapOf<Int, Long>()
+    private val renew = mutableSetOf<Int>()
 
     // PhoneStateListener 必须在有 Looper 的线程构造。监听和缓存都按订阅隔离。
     private suspend fun listen(subs: List<SubscriptionInfo>, fine: Boolean) {
         val ids = subs.map { it.subscriptionId }.toSet()
-        if (ids == registeredIds && fine == listenForCells) return
+        val reset = ids != registeredIds || fine != listenForCells
+        if (!reset && renew.isEmpty()) return
+        val targets = if (reset) ids else renew.intersect(ids)
+        renew.clear()
         withContext(Dispatchers.Main.immediate) {
-            for ((tm, listener) in listeners.values) {
+            for (id in if (reset) listeners.keys.toList() else targets) {
+                val (tm, listener) = listeners.remove(id) ?: continue
                 runCatching { tm.listen(listener, PhoneStateListener.LISTEN_NONE) }
             }
-            listeners.clear()
-            cells.clear()
-            requested.clear()
+            if (reset) {
+                cells.clear()
+                strengths.clear()
+                requested.clear()
+                retryAfter.clear()
+            }
             registeredIds = ids
             listenForCells = fine
-            for (id in ids) runCatching {
+            for (id in targets) runCatching {
                 val tm = requireNotNull(app.getSystemService(TelephonyManager::class.java))
                     .createForSubscriptionId(id)
                 val listener = object : PhoneStateListener() {
                     override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
-                        updates.trySend(Update(id, null))
+                        updates.trySend(Update(id, null, signalStrength))
                     }
                     override fun onCellInfoChanged(info: MutableList<CellInfo>?) {
                         if (info != null) updates.trySend(Update(id, info.toList()))
@@ -221,15 +233,24 @@ private class SignalReader(private val app: Context) : LocationListener {
                 }
                 val events = PhoneStateListener.LISTEN_SIGNAL_STRENGTHS or
                     (if (fine) PhoneStateListener.LISTEN_CELL_INFO else 0)
-                tm.listen(listener, events)
+                // 后台系统若拒绝小区权限，仍然保留按卡的信号监听。
+                try {
+                    tm.listen(listener, events)
+                } catch (denied: SecurityException) {
+                    if (!fine) throw denied
+                    tm.listen(listener, PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
+                }
                 listeners[id] = tm to listener
             }
         }
     }
 
     suspend fun awaitUpdate(timeoutMs: Long) {
-        val event = withTimeoutOrNull(timeoutMs) { updates.receive() } ?: return
+        val event = updates.tryReceive().getOrNull()
+            ?: withTimeoutOrNull(timeoutMs) { updates.receive() } ?: return
+        if (event.id !in registeredIds) return
         if (listenForCells && event.cells != null) cells[event.id] = event.cells
+        event.strength?.let { strengths[event.id] = it }
     }
 
     suspend fun close() {
@@ -327,7 +348,8 @@ private class SignalReader(private val app: Context) : LocationListener {
         val id = sub.subscriptionId
         val tm = requireNotNull(app.getSystemService(TelephonyManager::class.java))
             .createForSubscriptionId(id)
-        val service = when (if (SDK_INT >= 26) runCatching { tm.serviceState?.state }.getOrNull() else null) {
+        val state = if (SDK_INT >= 26) runCatching { tm.serviceState?.state }.getOrNull() else null
+        val service = when (state) {
             ServiceState.STATE_IN_SERVICE -> "服务中"
             ServiceState.STATE_OUT_OF_SERVICE -> "无服务"
             ServiceState.STATE_EMERGENCY_ONLY -> "仅紧急呼叫"
@@ -348,8 +370,11 @@ private class SignalReader(private val app: Context) : LocationListener {
             runCatching {
                 tm.requestCellInfoUpdate({ it.run() }, object : TelephonyManager.CellInfoCallback() {
                     override fun onCellInfo(list: MutableList<CellInfo>) { updates.trySend(Update(id, list.toList())) }
+                    override fun onError(errorCode: Int, detail: Throwable?) {
+                        SignalTrace.error(sub.simSlotIndex + 1, "request-$errorCode")
+                    }
                 })
-            }
+            }.onFailure { SignalTrace.error(sub.simSlotIndex + 1, it.javaClass.simpleName) }
         }
         // 单卡可直接读取系统最新小区快照。双卡只使用该订阅自己的回调。
         val cached = if (fine) cells[id].orEmpty() else emptyList()
@@ -364,7 +389,8 @@ private class SignalReader(private val app: Context) : LocationListener {
                 else -> 3
             } }
         val values = linkedMapOf<String, Double>()
-        // strength 使用 putIfAbsent，先写近期服务小区，综合信号只补缺项。
+        val times = mutableMapOf<String, Long>()
+        // 只给当前小区首次提供的指标打时间戳，邻区和其他制式不能刷新主读数。
         fresh.filter { it.role() != "邻区" }.forEach {
             when {
                 SDK_INT >= 29 -> values.strength(it.cellSignalStrength)
@@ -372,9 +398,33 @@ private class SignalReader(private val app: Context) : LocationListener {
                 it is CellInfoGsm -> values.strength(it.cellSignalStrength)
                 it is CellInfoWcdma -> values.strength(it.cellSignalStrength)
             }
+            val stamp = it.timeStamp / 1_000_000L
+            for (key in values.keys) times.putIfAbsent(key, stamp)
         }
+        val cellKey = primarySignalMetric(0, values)
+        val cellPower = values[cellKey]
+        val cellTime = times[cellKey]
+        var reportPower: Double? = null
+        var reportTime: Long? = null
+        var fromCallback = false
         if (SDK_INT >= 29) {
-            runCatching { tm.signalStrength?.cellSignalStrengths }.getOrNull()?.forEach { values.strength(it) }
+            val callback = strengths[id]
+            val polled = runCatching { tm.signalStrength }.getOrNull()
+            val report = when {
+                callback == null -> polled
+                polled == null -> callback
+                SDK_INT >= 30 && callback.timestampMillis >= polled.timestampMillis -> callback
+                else -> polled
+            }
+            if (report != null) {
+                val stamp = if (SDK_INT >= 30) report.timestampMillis.takeIf { it in 1..now + 1000 } else null
+                val metrics = linkedMapOf<String, Double>()
+                report.cellSignalStrengths.forEach { metrics.strength(it) }
+                reportPower = metrics[primarySignalMetric(0, metrics)]
+                reportTime = stamp
+                fromCallback = report === callback
+                mergeCellReport(values, times, metrics, stamp, now)
+            }
         }
         val carrier = tm.networkOperatorName.ifBlank { sub.carrierName.toString() }
         val default = if (id == SubscriptionManager.getDefaultDataSubscriptionId()) " · 默认数据卡" else ""
@@ -387,7 +437,21 @@ private class SignalReader(private val app: Context) : LocationListener {
         }
         val rat = runCatching { tm.networkLabel() }.getOrDefault("制式未知")
         val nr = if (rat.contains("LTE") && values.keys.any { it.startsWith("SS-") }) " · 检出 NR" else ""
-        return Radio("卡${sub.simSlotIndex + 1}", "$carrier · $rat$nr", details, values, rows)
+        val key = primarySignalMetric(0, values)
+        val measured = times[key]
+        SignalTrace.sample(sub.simSlotIndex, cellPower, cellTime, reportPower, reportTime,
+            fromCallback, key, values[key], measured)
+        // 回调长时间静默时重新绑定一次，限制重试频率，避免请求风暴。
+        if (fine && state == ServiceState.STATE_IN_SERVICE) {
+            if (cellHealth(measured, now) == CellHealth.FRESH) {
+                retryAfter[id] = measured!! + CELL_STALE_MS
+            } else if (now >= retryAfter.getOrPut(id) { now + CELL_STALE_MS }) {
+                SignalTrace.retry(sub.simSlotIndex + 1)
+                renew.add(id)
+                retryAfter[id] = now + 30000L
+            }
+        }
+        return Radio("卡${sub.simSlotIndex + 1}", "$carrier · $rat$nr", details, values, rows, measured)
     }
 
     suspend fun read(gps: Boolean, speed: Boolean, intervalMs: Long, scheduled: Boolean): SignalFrame {
@@ -407,6 +471,7 @@ private class SignalReader(private val app: Context) : LocationListener {
                 !phone -> Radio("卡${slotIndex+1}", "需要电话权限")
                 sub == null -> Radio("卡${slotIndex+1}", "未检测到活动 SIM")
                 else -> runCatching { slot(sub, subs.size == 1, fine) }
+                    .onFailure { SignalTrace.error(slotIndex + 1, it.javaClass.simpleName) }
                     .getOrElse { Radio("卡${slotIndex+1}", "系统未提供卡槽信息") }
             }
         } + wifi(scheduled) +

@@ -5,6 +5,107 @@ import org.junit.Test
 import java.io.File
 
 class SignalLogTest {
+    @Test fun signalBubbleAlwaysAboveFingerEvenOutsideWindow() {
+        for (finger in -50..300) for (height in listOf(30, 100, 250)) {
+            assertEquals(finger - 32, signalBubbleTop(finger, height, 32) + height)
+        }
+        assertEquals(-132, signalBubbleTop(0, 100, 32))
+    }
+
+    @Test fun inspectOnlyPointsOnVisibleSeries() {
+        fun frame(time: Long, key: String) = SignalFrame(time, "", listOf(
+            Radio("SIM", "", "", mapOf(key to -80.0))))
+        val data = listOf(frame(100, "RSSI"), frame(200, "RSRP"), frame(300, "RSSI"))
+        assertEquals(300L, nearestSignalPoint(data, 0, setOf("RSSI"), 210)?.time)
+        assertNull(nearestSignalPoint(data, 0, emptySet(), 100))
+        assertNull(nearestSignalPoint(data, 1, setOf("RSSI"), 100))
+    }
+
+    @Test fun launchPreservesEachSourceAcrossExit() {
+        for (mask in 0..15) {
+            val disabled = setOf("a", "b").filterIndexed { i, _ -> mask and (4 shl i) != 0 }.toSet()
+            val previous = AppSettings(recordBattery = mask and 1 != 0, recordSignal = mask and 2 != 0,
+                userStopped = true, disabledPlugs = disabled)
+            assertEquals(previous.copy(signalSelected = true, userStopped = false), previous.forNewLaunch())
+        }
+        assertEquals(true, AppSettings().forNewLaunch().recordSignal)
+    }
+
+    @Test fun interruptedLogBacksOffResetsAndRespectsStop() = kotlinx.coroutines.runBlocking {
+        val waits = mutableListOf<Long>()
+        var attempts = 0
+        retrySignalLog({ attempts < 4 }, {}, { waits.add(it) }) { onWrite ->
+            attempts++
+            if (attempts == 3) onWrite()
+            throw java.io.IOException()
+        }
+        assertEquals(listOf(5000L, 10000L, 5000L), waits)
+        assertEquals(4, attempts)
+    }
+
+    @Test fun overlayDistinguishesPreviewAndRetry() {
+        assertEquals("预览", signalRecordingLabel(false, null))
+        assertEquals("重试", signalRecordingLabel(true, "IO"))
+        assertEquals("记录", signalRecordingLabel(true, null))
+    }
+
+    @Test fun diagnosticTraceExpiresAndOnlyDumpsRequestedWindow() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val trace = TraceFiles(dir)
+            val now = 172800000L
+            trace.append(now - 86400000, "expired")
+            trace.append(now - 86340000, "yesterday")
+            trace.append(now - 65000, "past")
+            trace.append(now - 1000, "recent")
+            val normal = File(dir, "history.jsonl").apply { writeText("keep") }
+            trace.prune(now)
+            assertFalse(File(dir, "86400000.trace").exists())
+            assertTrue(normal.exists())
+            fun dump(offset: Int, duration: Int) = java.io.StringWriter().also {
+                TraceFiles(dir).dump(now, offset, duration, java.io.PrintWriter(it))
+            }.toString()
+            assertEquals("172799000 recent", dump(0, 1).trim())
+            assertEquals("172735000 past", dump(1, 1).trim())
+            assertTrue("yesterday" in dump(1438, 2))
+            assertTrue(dump(1440, 60).isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun distinguishRepeatedMeasurementCachedMeasurementAndStoppedSampler() {
+        fun sample(frameTime: Long, measured: Long?) = SignalFrame(frameTime, "", listOf(
+            Radio("卡1", "", values = mapOf("SS-RSRP dBm" to -93.0), measuredAtMs = measured)))
+        val first = liveReading(sample(1000, 1000), 0, 1000, 1000)
+        val cached = liveReading(sample(2000, 1000), 0, 2000, 2000)
+        assertEquals(first, cached)
+        val repeated = liveReading(sample(3000, 3000), 0, 3000, 3000)
+        assertEquals(first.number, repeated.number)
+        assertNotEquals(first, repeated)
+        assertEquals(CellHealth.FRESH, repeated.health)
+        assertEquals(CellHealth.WAITING, liveReading(sample(8000, 1000), 0, 8000, 8000).health)
+        val expired = liveReading(sample(21000, 1000), 0, 21000, 21000)
+        assertEquals(CellHealth.EXPIRED, expired.health)
+        assertEquals("—", expired.number)
+        assertEquals(CellHealth.STOPPED, liveReading(sample(1000, 1000), 0, 21000, 21000).health)
+        assertEquals(CellHealth.UNKNOWN, liveReading(sample(21000, null), 0, 21000, 21000).health)
+    }
+
+    @Test fun onlyNewerSameMetricCanReplaceServingMeasurement() {
+        val key = "SS-RSRP dBm"
+        val values = mutableMapOf(key to -93.0)
+        val times = mutableMapOf(key to 2000L)
+        mergeCellReport(values, times, mapOf(key to -100.0), 1000, 2500)
+        assertEquals(-93.0, values[key])
+        mergeCellReport(values, times, mapOf(key to -106.0), 3000, 3100)
+        assertEquals(-106.0, values[key])
+        assertEquals(3000L, times[key])
+        mergeCellReport(values, times, mapOf("RSRP dBm" to -80.0), 4000, 4100)
+        assertEquals(3000L, times[key])
+        val lte = mutableMapOf("RSRP dBm" to -106.0)
+        mergeCellReport(lte, mutableMapOf(), mapOf(key to -93.0), 1000, 21000)
+        assertFalse(key in lte)
+    }
+
     @Test fun skyLeadsBelowTenOrWhenSpeedIsUnavailable() {
         fun locationPanels(kmh: Double?) = PanelPage.LOCATION.run { visible(decode(null), false, false, kmh) }
         val skyFirst = listOf(SignalPanel.SKY, SignalPanel.CHART, SignalPanel.INFO)

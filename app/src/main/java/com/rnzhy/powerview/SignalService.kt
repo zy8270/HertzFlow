@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.timeout
+import kotlin.time.Duration.Companion.seconds
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -126,7 +128,7 @@ class SignalService : Service() {
             private set
 
         fun resumeIfEnabled(context: Context, gps: Boolean = false) {
-            if (Prefs.settings.value.recordSignal != true || recording.value ||
+            if (Prefs.settings.value.userStopped || Prefs.settings.value.recordSignal != true || recording.value ||
                 !context.allowed(android.Manifest.permission.ACCESS_FINE_LOCATION) || !context.locationOn()) return
             runCatching {
                 androidx.core.content.ContextCompat.startForegroundService(context,
@@ -136,6 +138,7 @@ class SignalService : Service() {
 
         fun stop(context: Context) {
             Prefs.setRecordSignal(false)
+            failure.value = null
             context.stopService(Intent(context, SignalService::class.java))
         }
 
@@ -152,12 +155,13 @@ class SignalService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Prefs.init(this)
-        if (intent?.action == STOP || Prefs.settings.value.recordSignal != true) {
-            Prefs.setRecordSignal(false)
+        if (intent?.action == STOP) Prefs.setRecordSignal(false)
+        if (Prefs.settings.value.userStopped || Prefs.settings.value.recordSignal != true) {
+            failure.value = null
             stopSelf()
             return START_NOT_STICKY
         }
-        if (recording.value) return START_NOT_STICKY
+        if (recording.value) return START_STICKY
         failure.value = null
         coordinates = intent?.getBooleanExtra("gps", false) == true
         try {
@@ -187,39 +191,47 @@ class SignalService : Service() {
         activeFile = name
         recording.value = true
         syncKeepAliveAfterToggle(this)
-        scope.launch {
-            try {
-                val file = File(signalDir(), name)
-                file.bufferedWriter().use { writer ->
-                    // 蜂窝低谷要到下个信号点才能确认。先显示测速点，按时间顺序落盘。
-                    val pending = mutableListOf<SignalFrame>()
-                    fun write(frame: SignalFrame) {
-                        writer.write(frame.encode())
-                        writer.newLine()
-                    }
-                    try {
-                        signalFrames(coordinates).collect { frame ->
-                            if (frame.trafficOnly) pending.add(frame)
-                            else {
-                                while (pending.isNotEmpty() && pending.first().time <= frame.time)
-                                    write(pending.removeAt(0))
-                                write(frame)
-                                writer.flush()
-                            }
-                            recent.value = recent.value.withSample(frame.copy(segment = startedAt))
-                        }
-                    } finally {
-                        pending.forEach(::write)
-                    }
+        scope.launch { recordUntilStopped(name) }
+        return START_STICKY
+    }
+
+    @OptIn(FlowPreview::class)
+    private suspend fun recordUntilStopped(name: String) {
+        retrySignalLog(
+            enabled = { Prefs.settings.value.let { !it.userStopped && it.recordSignal == true } },
+            interrupted = { error ->
+                android.util.Log.w("SignalService", "Signal logging interrupted", error)
+                failure.value = "信号记录中断，正在重试，请检查剩余空间和权限"
+            }
+        ) { onWrite ->
+            val file = File(signalDir(), name)
+            // 重试时隔开可能未写完的最后一行。
+            java.io.FileOutputStream(file, true).bufferedWriter().use { writer ->
+                if (file.length() > 0) writer.newLine()
+                // 蜂窝低谷要到下个信号点才能确认。先显示测速点，按时间顺序落盘。
+                val pending = mutableListOf<SignalFrame>()
+                fun write(frame: SignalFrame) {
+                    writer.write(frame.encode())
+                    writer.newLine()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failure.value = "记录中断，请检查剩余空间和权限"
-                stopSelf(startId)
+                try {
+                    signalFrames(coordinates).timeout(30.seconds).collect { frame ->
+                        if (frame.trafficOnly) pending.add(frame)
+                        else {
+                            while (pending.isNotEmpty() && pending.first().time <= frame.time)
+                                write(pending.removeAt(0))
+                            write(frame)
+                            writer.flush()
+                            failure.value = null
+                            onWrite()
+                        }
+                        recent.value = recent.value.withSample(frame.copy(segment = startedAt))
+                    }
+                } finally {
+                    pending.forEach(::write)
+                }
             }
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -228,5 +240,26 @@ class SignalService : Service() {
         recording.value = false
         syncKeepAliveAfterToggle(this)
         super.onDestroy()
+    }
+}
+
+internal suspend fun retrySignalLog(
+    enabled: () -> Boolean,
+    interrupted: (Exception) -> Unit,
+    waitForRetry: suspend (Long) -> Unit = { delay(it) },
+    collectLog: suspend (onWrite: () -> Unit) -> Unit
+) {
+    var retryMs = 5000L
+    while (currentCoroutineContext().isActive && enabled()) {
+        try {
+            collectLog { retryMs = 5000L }
+            error("Signal stream ended")
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!enabled()) return
+            interrupted(e)
+        }
+        waitForRetry(retryMs)
+        retryMs = (retryMs * 2).coerceAtMost(60000L)
     }
 }

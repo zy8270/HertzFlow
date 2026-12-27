@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -55,6 +56,9 @@ internal class PowerOverlayView @JvmOverloads constructor(
     }
     private val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val signalBars = SignalBars()
+    private val indicator = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var litUntil = 0L
+    private val dimIndicator = Runnable { invalidate() }
     private var reading = initial
     private var paddingPx = 0f
     private var digitWidth = 0f
@@ -126,6 +130,12 @@ internal class PowerOverlayView @JvmOverloads constructor(
     fun render(next: OverlayReading) {
         if (reading == next) return
         val textChanged = reading.text != next.text || reading.signal?.unit != next.signal?.unit
+        if (next.signal?.health == CellHealth.FRESH &&
+            next.signal.measuredAtMs != reading.signal?.measuredAtMs) {
+            litUntil = SystemClock.elapsedRealtime() + 360L
+            removeCallbacks(dimIndicator)
+            postDelayed(dimIndicator, 370L)
+        }
         reading = next
         if (textChanged) updateWidth()
         setReadout()
@@ -154,6 +164,20 @@ internal class PowerOverlayView @JvmOverloads constructor(
             signalBars.setBounds((unitCenter - half).roundToInt(), barsTop,
                 (unitCenter + half).roundToInt(), barsBottom)
             signalBars.draw(canvas)
+            signal.health?.let { health ->
+                val lit = health == CellHealth.FRESH && SystemClock.elapsedRealtime() < litUntil
+                indicator.color = when (health) {
+                    CellHealth.FRESH -> if (lit) 0x9963D6B1.toInt() else Color.TRANSPARENT
+                    CellHealth.WAITING, CellHealth.EXPIRED -> 0xFFFFB74D.toInt()
+                    CellHealth.UNKNOWN -> 0xFF9CA3AF.toInt()
+                    CellHealth.STOPPED -> 0xFFFF6868.toInt()
+                }
+                val scale = minOf(1f, slotWidth / textWidth.coerceAtLeast(1f))
+                val signWidth = number.measureText(reading.text, 0, 1)
+                val signCenter = numberRight - (textWidth - signWidth / 2f) * scale
+                canvas.drawCircle(signCenter, barsTop + paddingPx * 0.38f, paddingPx * 0.23f, indicator)
+                SignalTrace.draw(signal)
+            }
         } else {
             unit.color = if (reading.charging) 0xFF6FD3FF.toInt() else 0xFFFF5252.toInt()
             canvas.drawText(if (reading.charging) "+" else "-", unitCenter, signBaseline, unit)
@@ -175,6 +199,7 @@ internal class PowerOverlay(private val context: Context) {
     private var pendingReading: OverlayReading? = null
 
     fun render(reading: OverlayReading) {
+        SignalTrace.render(reading.signal, touching || snap != null)
         root?.let { view ->
             // 手指按住或正在贴边时保持拖动坐标系不变，结束后只应用最新读数。
             if (touching || snap != null) {
@@ -218,6 +243,7 @@ internal class PowerOverlay(private val context: Context) {
     }
 
     fun detach() {
+        SignalTrace.render(null, false)
         val view = root ?: return
         root = null
         params = null

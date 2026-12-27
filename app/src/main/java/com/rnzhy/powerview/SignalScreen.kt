@@ -15,6 +15,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -105,9 +114,8 @@ internal fun ColumnScope.SignalHome(
     val phone = ctx.allowed(READ_PHONE_STATE)
     val enabled = ctx.locationOn()
     val notify = Build.VERSION.SDK_INT < 33 || ctx.allowed(POST_NOTIFICATIONS)
-    var selected by remember(tab, recording, settings.viewMode) { mutableStateOf<SignalFrame?>(null) }
     val latest by SignalService.latest.collectAsState()
-    val current = selected ?: latest ?: samples.lastOrNull()
+    val current = latest ?: samples.lastOrNull()
     val radio = current?.radios?.get(tab)
     val keys = remember(samples, tab) {
         signalKeys(tab, samples.flatMap { it.radios[tab].values.keys }.toSet())
@@ -122,6 +130,7 @@ internal fun ColumnScope.SignalHome(
         if (tab == 3) SignalService.measureSpeed.value = true
     }
     val status = when {
+        recording && error != null -> "信号记录中断 · 正在重试"
         recording -> {
             val elapsed = ((live.lastOrNull()?.time ?: SignalService.startedAt) - SignalService.startedAt)
                 .coerceAtLeast(0) / 1000
@@ -131,7 +140,7 @@ internal fun ColumnScope.SignalHome(
     }
     val wifiPage = tab == 2 && !listMode
     val connection = if (wifiPage) rememberWifiConnection() else null
-    val link = if (connection?.radio != null && radio != null && selected == null &&
+    val link = if (connection?.radio != null && radio != null &&
         connection.radio.status == radio.status && connection.radio.details == radio.details) {
         val rates = radio.values.filterKeys { it == WIFI_DOWN || it == WIFI_UP }
         connection.copy(radio = connection.radio.copy(values = connection.radio.values + rates))
@@ -139,15 +148,15 @@ internal fun ColumnScope.SignalHome(
     val scan = if (wifiPage) rememberWifiScan(fine && enabled) else null
     val disconnected = wifiPage && link?.connected != true
     RecordingStatusRow(status, recording, onToggleRecording, centerOnReadout = true)
-    val values = (if (wifiPage && selected == null) link?.radio else radio)?.values.orEmpty()
+    val values = (if (wifiPage) link?.radio else radio)?.values.orEmpty()
     val available = signalKeys(tab, keys.toSet() + archiveKeys + values.keys)
-    val readout = SignalReadout(tab, available, values, selected != null)
+    val readout = SignalReadout(tab, available, values, false)
     val display = rememberUpdatedState(readout)
     readout.Show({ onEnterAod(display) }, fullscreen = false) { shown, gestures ->
         Column(gestures.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            val status = if (disconnected && selected == null) link?.state ?: "正在读取 Wi-Fi…"
+            val status = if (disconnected) link?.state ?: "正在读取 Wi-Fi…"
                 else radio?.status ?: "正在读取"
-            if (!disconnected || selected != null || shown.text != "—") {
+            if (!disconnected || shown.text != "—") {
                 Text(shown.text, color = C.PowerLine, fontSize = if (shown.text.length > 9) 34.sp else 44.sp,
                     fontWeight = FontWeight.Light, maxLines = 1)
             }
@@ -220,13 +229,15 @@ internal fun ColumnScope.SignalHome(
     val liveFrame = latest ?: samples.lastOrNull()
     val page = PanelPage.entries.first { it.tab == tab }
     val kmh = if (tracking) liveFrame?.radios?.getOrNull(3)?.values?.get("速度 km/h") else null
-    val panels = page.visible(settings.panelOrders.getValue(page), link?.connected == true, selected != null, kmh)
+    val panels = page.visible(settings.panelOrders.getValue(page), link?.connected == true, false, kmh)
     val filters = rememberSaveable(saver = WifiFilters.saver) { WifiFilters() }
     val card = Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp))
         .padding(horizontal = 10.dp, vertical = 6.dp)
     for (part in panels) key(part) {
         when (part) {
-            SignalPanel.CHART -> SignalChart(samples, keys, tab, files, current, selected?.time, interactive, { archiveKeys = it }) { selected = it }
+            SignalPanel.CHART -> key(tab, recording, revision) {
+                SignalChart(samples, keys, tab, files, current, interactive) { archiveKeys = it }
+            }
             SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS ->
                 filters.WifiSpectrum(requireNotNull(scan), list = part == SignalPanel.HOTSPOTS)
             SignalPanel.NEIGHBORS -> Column(card) { NeighborPanel(radio) }
@@ -240,7 +251,7 @@ internal fun ColumnScope.SignalHome(
                 Text(radio?.status ?: "暂无样本", color = C.Variable, fontSize = 14.sp)
                 val details = radio?.details.orEmpty()
                 if (tab < 2 && current != null) {
-                    Column(Modifier.fillMaxWidth()) { CellPanel(current, tab, selected == null) }
+                    Column(Modifier.fillMaxWidth()) { CellPanel(current, tab, true) }
                 } else if (details.isNotEmpty()) {
                     Text(details, color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
                 }
@@ -251,7 +262,7 @@ internal fun ColumnScope.SignalHome(
                 onToggle = if (recordingCoordinates) null else ({ SignalService.measureSpeed.value = !speed }),
             )
             SignalPanel.CONNECTION -> {
-                WifiInfoPanel(link, requireNotNull(scan), selected)
+                WifiInfoPanel(link, requireNotNull(scan), null)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -287,7 +298,7 @@ internal fun ColumnScope.SignalHome(
         containerColor = C.PanelAlt, titleContentColor = Color.White, textContentColor = C.Text,
         title = { Text("删除这次信号记录？") }, text = { Text("删除后无法恢复。") },
         confirmButton = { SignalAction("删除", coral) {
-            if (file.delete()) { managed = null; selected = null; revision++ } else Toast.makeText(ctx, "删除失败", Toast.LENGTH_SHORT).show()
+            if (file.delete()) { managed = null; revision++ } else Toast.makeText(ctx, "删除失败", Toast.LENGTH_SHORT).show()
             remove = false
         } },
         dismissButton = { SignalAction("取消") { remove = false } })
@@ -343,7 +354,7 @@ private val palette = listOf(C.PowerLine, C.Type, C.Function, coral, Color(0xFFD
 @Composable
 private fun SignalChart(
     samples: List<SignalFrame>, liveKeys: List<String>, tab: Int, files: List<File>,
-    current: SignalFrame?, selected: Long?, interactive: Boolean, onKeys: (List<String>) -> Unit, select: (SignalFrame?) -> Unit,
+    current: SignalFrame?, interactive: Boolean, onKeys: (List<String>) -> Unit,
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("signal_chart", 0) }
@@ -385,13 +396,6 @@ private fun SignalChart(
     val limit = maxHistoryOffset(latest, first, span)
     val window = ChartTimeline.endingAt((frozenEnd ?: (latest - offset.coerceAtMost(limit)))
         .coerceIn(latest - limit, latest), span)
-    LaunchedEffect(offset, locked, settings.autoRestore) {
-        if (offset > 0 && !locked && settings.autoRestore != AutoRestore.NEVER) {
-            delay(settings.autoRestore.minutes * 60000L)
-            offset = 0
-            select(null)
-        }
-    }
     // 分段预读屏幕两侧。实时缓存覆盖窗口时不访问磁盘，手势移动时复用相邻数据。
     val pad = (span / 4).coerceAtLeast(1000L)
     val anchor = window.startMs / pad * pad
@@ -445,6 +449,23 @@ private fun SignalChart(
         delay(400)
         prefs.edit().putLong("window", span).apply()
     }
+    var inspection by remember { mutableStateOf<SignalInspection?>(null) }
+    val selected = inspection?.frame?.time
+    fun select(point: SignalInspection?) { inspection = point }
+    LaunchedEffect(offset, locked, settings.autoRestore) {
+        if (offset > 0 && !locked && settings.autoRestore != AutoRestore.NEVER) {
+            delay(settings.autoRestore.minutes * 60000L)
+            offset = 0
+            select(null)
+        }
+    }
+    LaunchedEffect(interactive, locked, span, expanded, active) { select(null) }
+    LaunchedEffect(inspection, frozenEnd) {
+        if (inspection != null && frozenEnd == null) {
+            delay(BUBBLE_TIMEOUT_MS)
+            select(null)
+        }
+    }
     LaunchedEffect(selected, window) {
         if (selected != null && selected !in window.startMs..window.endMs) select(null)
     }
@@ -455,18 +476,16 @@ private fun SignalChart(
             select(null)
         }
     }
-    val content: @Composable () -> Unit = {
+    val content: @Composable (Boolean) -> Unit = { fullscreen ->
         Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SignalPlot(visible, tab, lines, window, selected, locked, interactive,
+            SignalPlot(visible, tab, lines, window, inspection.takeIf { fullscreen == expanded && interactive }, locked, interactive,
                 if (expanded) 290 else 176, maxSpan, adjust, loading,
                 onLatest = if (offset > 0 || selected != null || frozenEnd != null) ({
                     offset = 0L
                     frozenEnd = null
                     select(null)
-                }) else null) { time ->
-                select(time?.let { t -> visible.firstOrNull { it.time == t } })
-            }
+                }) else null, select = ::select)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = (maxWidth.value / (94 * LocalDensity.current.fontScale)).toInt().coerceIn(1, 3)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -495,7 +514,7 @@ private fun SignalChart(
                     select(null)
                 }, maxWindowMs = maxSpan)
                 Spacer(Modifier.weight(1f))
-                Text(selected?.signalTime() ?: when {
+                Text(when {
                     offset > 0 && window.startMs == first -> "已到最早"
                     offset > 0 -> "左滑回最新"
                     else -> "点按指标显隐"
@@ -518,7 +537,7 @@ private fun SignalChart(
                         Toast.makeText(ctx, "当前时间段没有数据", Toast.LENGTH_SHORT).show()
                         return@SignalAction
                     }
-                    val request = SignalExport(tab, window, lines.keys.toSet(), selected?.let { current }, visible,
+                    val request = SignalExport(tab, window, lines.keys.toSet(), inspection?.frame, visible,
                         files.intersecting(window))
                     pending = request
                     if (Build.VERSION.SDK_INT < 29 && !ctx.allowed(WRITE_EXTERNAL_STORAGE)) storage.launch(WRITE_EXTERNAL_STORAGE)
@@ -527,11 +546,11 @@ private fun SignalChart(
             }
         }
     }
-    content()
+    content(false)
     if (expanded) Dialog(onDismissRequest = { expanded = false },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(C.Background).systemBarsPadding().verticalScroll(rememberScrollState())) {
-            content()
+            content(true)
         }
     }
 }
@@ -578,9 +597,9 @@ private fun AxisLabels(axis: SignalAxis, right: Boolean, tint: Color) {
 @Composable
 private fun SignalPlot(
     data: List<SignalFrame>, tab: Int, lines: Map<String, Color>, window: ChartTimeline,
-    selected: Long?, locked: Boolean, interactive: Boolean, height: Int,
+    inspection: SignalInspection?, locked: Boolean, interactive: Boolean, height: Int,
     maxSpan: Long, adjust: (ChartGesture) -> Unit, loading: Boolean,
-    onLatest: (() -> Unit)?, select: (Long?) -> Unit,
+    onLatest: (() -> Unit)?, select: (SignalInspection?) -> Unit,
 ) {
     val series = remember(data, tab, lines) {
         lines.keys.associateWith { k -> data.map { it.radios[tab].values[k] } }
@@ -600,9 +619,11 @@ private fun SignalPlot(
     val duration = window.durationMs
     val move by rememberUpdatedState(adjust)
     val currentWindow by rememberUpdatedState(window)
-    val inspect by rememberUpdatedState<(Long?) -> Unit> { target ->
-        select(target?.let { time -> data.minByOrNull { abs(it.time - time) }?.time })
+    val selected = inspection?.frame?.time
+    val inspect by rememberUpdatedState<(Long, Float) -> Unit> { time, y ->
+        select(nearestSignalPoint(data, tab, lines.keys, time)?.let { SignalInspection(it, y) })
     }
+    val clear by rememberUpdatedState { select(null) }
     if (left != null || onLatest != null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (strength != null) "信号强度 · dBm" else units,
@@ -625,15 +646,19 @@ private fun SignalPlot(
     }
     Row(Modifier.fillMaxWidth().height(height.dp)) {
         if (left != null) AxisLabels(left, false, if (strength != null) C.PowerLine else muted)
-        Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize().pointerInput(interactive, locked, maxSpan) {
+        Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)
+            .pointerInput(interactive, locked, maxSpan) {
                 detectChartGestures(
                     interactive, locked, { currentWindow.durationMs }, maxSpan,
-                    showBubbleAt = { x, _ -> inspect(currentWindow.timeAt(x, size.width.toFloat().coerceAtLeast(1f))) },
-                    clearInspection = { inspect(null) },
+                    showBubbleAt = { x, y ->
+                        inspect(currentWindow.timeAt(x, size.width.toFloat().coerceAtLeast(1f)),
+                            y / size.height.coerceAtLeast(1))
+                    },
+                    clearInspection = { clear() },
                     currentOnGesture = { move(it) },
                 )
-            }) {
+            }, contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
                 fun x(t: Long) = window.x(t, size.width)
                 for (i in 0..4) {
                     val y = size.height * i / 4
@@ -668,7 +693,14 @@ private fun SignalPlot(
                         last = point
                     }
                 }
-                selected?.let { drawLine(C.Text, Offset(x(it), 0f), Offset(x(it), size.height)) }
+                selected?.let {
+                    val cursor = x(it)
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                    drawLine(C.Text, Offset(cursor, 0f), Offset(cursor, size.height), 1.dp.toPx(), pathEffect = dash)
+                }
+            }
+            if (inspection != null && left != null) Box(Modifier.matchParentSize()) {
+                SignalBubble(inspection, window, tab, lines)
             }
             if (left == null) Text(when {
                 lines.isEmpty() -> "点按下方指标显示曲线"
@@ -682,6 +714,58 @@ private fun SignalPlot(
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         listOf(window.startMs, window.startMs + duration / 2, window.endMs).forEach {
             Text(it.signalTime(), color = muted, fontSize = 11.sp)
+        }
+    }
+}
+
+
+internal fun signalBubbleTop(finger: Int, height: Int, gap: Int): Int =
+    finger - height - gap
+
+private class SignalInspection(val frame: SignalFrame, val fingerY: Float)
+
+internal fun nearestSignalPoint(data: List<SignalFrame>, tab: Int, keys: Set<String>, time: Long) =
+    data.asSequence().filter { frame ->
+        val values = frame.radios.getOrNull(tab)?.values.orEmpty()
+        keys.any { it in values }
+    }.minByOrNull { abs(it.time - time) }
+
+@Composable
+private fun SignalBubble(point: SignalInspection, window: ChartTimeline, tab: Int, lines: Map<String, Color>) {
+    val frame = point.frame
+    val values = frame.radios[tab].values
+    val shape = RoundedCornerShape(8.dp)
+    val gap = with(LocalDensity.current) { 32.dp.roundToPx() }
+    val position = remember(point, window, gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val x = anchorBounds.left + window.x(frame.time, anchorBounds.width.toFloat()).roundToInt()
+                val finger = anchorBounds.top + (point.fingerY * anchorBounds.height).roundToInt()
+                return IntOffset(
+                    (x - popupContentSize.width / 2).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                    signalBubbleTop(finger, popupContentSize.height, gap)
+                )
+            }
+        }
+    }
+    Popup(popupPositionProvider = position, properties = PopupProperties(
+        focusable = false, dismissOnClickOutside = false, dismissOnBackPress = false,
+        clippingEnabled = false
+    )) {
+        Column(Modifier.widthIn(max = 200.dp).background(C.PanelAlt.copy(alpha = 0.97f), shape)
+            .border(1.dp, C.GridAxis, shape).padding(horizontal = 9.dp, vertical = 5.dp)
+            .verticalScroll(rememberScrollState())) {
+            Text(frame.time.signalTime("HH:mm:ss.SSS"), color = C.Text, fontSize = 11.sp,
+                lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+            lines.forEach { (key, color) ->
+                val value = values[key] ?: return@forEach
+                val label = key.substringBeforeLast(' ', key)
+                val unit = key.substringAfterLast(' ', "")
+                Text("$label  ${value.metricText(key)} $unit", color = color, fontSize = 11.sp, lineHeight = 16.sp)
+            }
         }
     }
 }

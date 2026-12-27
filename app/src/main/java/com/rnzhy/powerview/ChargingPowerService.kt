@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -109,8 +110,6 @@ class ChargingPowerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             // 通知栏「停止」= 一键关闭所有设备的记录 + 临时屏蔽极致保活 + 退出 App。
-            // 下次启动 App 时 MainActivity 会把状态恢复回来（本机电池重新开启，
-            // 插座按各自保存的开关），所以这里是"临时"而不是永久设置。
             stopAllAndExit()
             return START_NOT_STICKY
         }
@@ -179,6 +178,11 @@ class ChargingPowerService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>) {
+        if (args.firstOrNull() == "hf-signal") SignalTrace.dump(args, writer)
+        else super.dump(fd, writer, args)
+    }
+
     override fun onDestroy() {
         isRunning = false
         PowerRecorder.setRunning(false)
@@ -240,9 +244,18 @@ class ChargingPowerService : Service() {
             }.distinctUntilChanged().collectLatest { visible ->
                 if (!visible) return@collectLatest
                 try {
-                    combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest) { settings, info, plugs, _ ->
+                    // 即使采集完全停止，也要让过期的浮窗读数自动失效。
+                    val clock = flow {
+                        while (true) {
+                            emit(Unit)
+                            delay(1000L)
+                        }
+                    }
+                    combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest, clock) { settings, info, plugs, _, _ ->
                         if (settings.signalSelected) {
-                            val signal = currentSignalReading()
+                            val reading = currentSignalReading()
+                            val state = signalRecordingLabel(SignalService.recording.value, SignalService.failure.value)
+                            val signal = reading.copy(unit = "${reading.unit} $state")
                             OverlayReading(signal.number, charging = false, plug = false, signal = signal)
                         } else overlayReading(settings, info, plugs)
                     }
@@ -396,7 +409,7 @@ class ChargingPowerService : Service() {
     private fun formatPower(info: PowerInfo?): String {
         if (Prefs.settings.value.signalSelected) {
             val reading = currentSignalReading()
-            val status = if (SignalService.recording.value) "记录中" else "实时"
+            val status = signalRecordingLabel(SignalService.recording.value, SignalService.failure.value)
             return "${reading.source} · $status  ${reading.number} ${reading.unit}"
         }
         val did = Prefs.settings.value.miActiveDid
@@ -475,13 +488,11 @@ class ChargingPowerService : Service() {
      * 通知栏「停止」的完整动作：一键关闭所有设备的记录 + 临时屏蔽保活 + **退出 App**。
      *
      * 退出用 `removeTask` 把任务从最近任务里摘掉（用户要求"退出app"）；
-     * 状态不写死——下次打开 App 时 MainActivity 会恢复默认（本机电池开、
-     * 插座按各自保存的开关），所以这里只是临时屏蔽。
+     * 只停止本次服务，各数据源的记录偏好保持不变。
      */
     private fun stopAllAndExit() {
-        Prefs.stopAllRecording()
-        SignalService.stop(this)
         Prefs.setUserStopped(true)
+        stopService(Intent(this, SignalService::class.java))
         stopEverything()
         // 关掉界面：如果 App 正在前台，把任务栈移除；不在前台时这步是无害的
         runCatching {

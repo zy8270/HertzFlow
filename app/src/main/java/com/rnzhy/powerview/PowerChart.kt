@@ -119,7 +119,7 @@ private class BubbleState(
 )
 
 /** 未锁定单击弹出的气泡多久自动消失（锁定态的读数气泡不消失）。 */
-private const val BUBBLE_TIMEOUT_MS = 5_000L
+internal const val BUBBLE_TIMEOUT_MS = 5_000L
 
 /** 曲线的一次手势操作，交给外部改状态（内部不持有 panOffset / windowMs）。 */
 sealed interface ChartGesture {

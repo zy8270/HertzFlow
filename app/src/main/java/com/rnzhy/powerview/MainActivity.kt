@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         Prefs.init(this)
-        if (savedInstanceState == null) Prefs.selectSignal()
+        if (savedInstanceState == null) Prefs.applyLaunchRecording()
         PowerRecorder.init(this)
         MiAccount.init(this)
         PlugManager.init(this)
@@ -65,14 +65,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        // 每次**冷启动**都恢复记录状态（用户要求：app 每次启动都默认开启本机电池的记录，
-        // 其他设备参照用户之前的设置）：
-        // - 本机电池强制开启；
-        // - 插座保留各自保存的开关（disabledPlugs 里的是用户关掉的）；
-        // - userStopped 清掉，保活重新生效（用户关了「极致保活」开关则不恢复）。
-        // 通知栏「停止」只做临时屏蔽，下次打开 App 就恢复到这里的状态。
         Prefs.setUserStopped(false)
-        Prefs.setRecordBattery(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=

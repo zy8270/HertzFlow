@@ -188,7 +188,7 @@ data class AppSettings(
     /**
      * 本机电池是否记录。
      *
-     * 每次冷启动都会被强制置 true（用户要求：app 每次启动都默认开启本机电池的记录）；
+     * 冷启动保留上次手动选择。
      * 运行中可以单独关掉，关掉后只停落盘，不影响界面上的实时数字。
      */
     val recordBattery: Boolean = true,
@@ -249,6 +249,7 @@ object Prefs {
         val loaded = read(if (migrate) requireNotNull(previous) else current)
         if (migrate) save(loaded)
         _settings.value = loaded
+        SignalTrace.start(ctx)
     }
 
     private fun prefs(): android.content.SharedPreferences {
@@ -316,6 +317,8 @@ object Prefs {
     /** 切换曲线数据源（"" = 本机电池）。 */
     fun setMiActiveDid(did: String) = update { it.copy(miActiveDid = did, signalSelected = false) }
 
+    fun applyLaunchRecording() = update { it.forNewLaunch() }
+
     fun selectSignal() = update { it.copy(signalSelected = true, recordSignal = it.recordSignal ?: true) }
 
     fun setRecordSignal(enabled: Boolean) = update { it.copy(recordSignal = enabled) }
@@ -337,14 +340,6 @@ object Prefs {
         val s = _settings.value
         return !SignalService.recording.value && !s.recordBattery && s.disabledPlugs.containsAll(PlugManager.devices.value.map { it.did })
     }
-
-    /** 一键全关：本机电池 + 全部插座。 */
-    fun stopAllRecording() = update {
-        it.copy(recordBattery = false, recordSignal = false, disabledPlugs = PlugManager.devices.value.map { d -> d.did }.toSet())
-    }
-
-    /** 一键全开：本机电池 + 全部插座。 */
-    fun startAllRecording() = update { it.copy(recordBattery = true, disabledPlugs = emptySet()) }
 
     private fun update(persist: Boolean = true, transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
@@ -427,3 +422,7 @@ object Prefs {
         )
     }
 }
+
+internal fun AppSettings.forNewLaunch() = copy(
+    signalSelected = true, recordSignal = recordSignal ?: true, userStopped = false
+)

@@ -7,7 +7,41 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
-internal data class SignalReading(val source: String, val number: String, val unit: String, val bars: Int)
+internal fun signalRecordingLabel(recording: Boolean, failure: String?) = when {
+    !recording -> "预览"
+    failure != null -> "重试"
+    else -> "记录"
+}
+
+internal data class SignalReading(
+    val source: String, val number: String, val unit: String, val bars: Int,
+    val measuredAtMs: Long? = null, val health: CellHealth? = null,
+)
+
+internal const val CELL_STALE_MS = 6000L
+internal const val SIGNAL_TIMEOUT_MS = 10000L
+internal enum class CellHealth { FRESH, WAITING, UNKNOWN, EXPIRED, STOPPED }
+
+internal fun cellHealth(stamp: Long?, elapsed: Long): CellHealth = when {
+    stamp == null || stamp <= 0 || stamp > elapsed + 1000 -> CellHealth.UNKNOWN
+    elapsed - stamp > SIGNAL_TIMEOUT_MS -> CellHealth.EXPIRED
+    elapsed - stamp > CELL_STALE_MS -> CellHealth.WAITING
+    else -> CellHealth.FRESH
+}
+
+// 同名指标优先取更新的实测值；旧 NR 缓存不能盖住当前 LTE 服务小区。
+internal fun mergeCellReport(
+    values: MutableMap<String, Double>, times: MutableMap<String, Long>,
+    report: Map<String, Double>, stamp: Long?, now: Long,
+) {
+    val hasCellPower = primarySignalMetric(0, values) != null
+    if (hasCellPower && stamp != null && now - stamp > CELL_STALE_MS) return
+    for ((key, value) in report) {
+        if (key in values && (stamp == null || stamp <= (times[key] ?: 0L))) continue
+        values[key] = value
+        if (stamp != null) times[key] = stamp
+    }
+}
 
 // 卡槽不能在 RSRP 缺测时悄悄换成宽带 RSSI。Wi-Fi 的主读数才是 RSSI。
 private val cellularPower = listOf("SS-RSRP dBm", "RSRP dBm", "CSI-RSRP dBm",
@@ -39,13 +73,23 @@ internal fun signalReading(frame: SignalFrame?, tab: Int): SignalReading {
     // Approximate bars only. The displayed dBm is always the unmodified reading.
     val thresholds = if (tab == 2) listOf(-80, -70, -60) else listOf(-115, -105, -95)
     val bars = if (dbm == null) 0 else 1 + thresholds.count { dbm >= it }
-    return SignalReading(source, dbm?.toString() ?: "—", "dBm", bars)
+    return SignalReading(source, dbm?.toString() ?: "—", "dBm", bars, radio?.measuredAtMs)
 }
 
 internal fun Context.currentSignalReading(): SignalReading {
     val tab = getSharedPreferences("signal_chart", 0).getInt("tab", 0).coerceIn(0, 3)
-    val frame = SignalService.latest.value?.takeIf { System.currentTimeMillis() - it.time in 0..10000 }
-    return signalReading(frame, tab)
+    return liveReading(SignalService.latest.value, tab, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+}
+
+internal fun liveReading(frame: SignalFrame?, tab: Int, now: Long, elapsed: Long): SignalReading {
+    if (frame != null && now - frame.time !in 0..SIGNAL_TIMEOUT_MS) {
+        return signalReading(null, tab).copy(health = if (tab < 2) CellHealth.STOPPED else null)
+    }
+    val reading = signalReading(frame, tab)
+    if (tab >= 2) return reading
+    val state = cellHealth(reading.measuredAtMs, elapsed)
+    return if (state == CellHealth.EXPIRED) reading.copy(number = "—", bars = 0, health = state)
+        else reading.copy(health = state)
 }
 
 internal class SignalBars : Drawable() {
