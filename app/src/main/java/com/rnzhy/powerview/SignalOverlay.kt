@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
+internal fun signalOverlayUnit(unit: String, recording: Boolean, failure: String?) =
+    if (recording && failure == null) unit else "$unit ${signalRecordingLabel(recording, failure)}".trimStart()
+
 internal fun signalRecordingLabel(recording: Boolean, failure: String?) = when {
     !recording -> "预览"
     failure != null -> "重试"

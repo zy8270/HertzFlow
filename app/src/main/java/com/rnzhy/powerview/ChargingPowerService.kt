@@ -254,8 +254,9 @@ class ChargingPowerService : Service() {
                     combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest, clock) { settings, info, plugs, _, _ ->
                         if (settings.signalSelected) {
                             val reading = currentSignalReading()
-                            val state = signalRecordingLabel(SignalService.recording.value, SignalService.failure.value)
-                            val signal = reading.copy(unit = "${reading.unit} $state")
+                            val signal = reading.copy(unit = signalOverlayUnit(
+                                reading.unit, SignalService.recording.value, SignalService.failure.value
+                            ))
                             OverlayReading(signal.number, charging = false, plug = false, signal = signal)
                         } else overlayReading(settings, info, plugs)
                     }

@@ -43,6 +43,12 @@ class SignalLogTest {
         assertEquals(4, attempts)
     }
 
+    @Test fun overlayOmitsNormalRecordingLabel() {
+        assertEquals("dBm", signalOverlayUnit("dBm", true, null))
+        assertEquals("dBm 预览", signalOverlayUnit("dBm", false, null))
+        assertEquals("dBm 重试", signalOverlayUnit("dBm", true, "IO"))
+    }
+
     @Test fun overlayDistinguishesPreviewAndRetry() {
         assertEquals("预览", signalRecordingLabel(false, null))
         assertEquals("重试", signalRecordingLabel(true, "IO"))
