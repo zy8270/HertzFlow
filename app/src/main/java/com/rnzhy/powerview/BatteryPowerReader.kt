@@ -9,12 +9,14 @@ import kotlin.math.abs
 
 enum class PowerDirection { CHARGING, DISCHARGING }
 
-enum class ChargingType(val label: String) {
+enum class ChargingType(private val rawLabel: String) {
     AC("有线充电"),
     USB("USB 充电"),
     WIRELESS("无线充电"),
     DOCK("底座充电"),
-    NONE("放电"),
+    NONE("放电");
+
+    val label get() = ui(rawLabel)
 }
 
 /**
@@ -52,7 +54,7 @@ data class PowerInfo(
         get() = if (direction == PowerDirection.DISCHARGING) {
             ChargingType.NONE.label
         } else {
-            if (chargingType == ChargingType.NONE) "充电中" else chargingType.label
+            if (chargingType == ChargingType.NONE) ui("充电中") else chargingType.label
         }
 
     val isCharging: Boolean get() = direction == PowerDirection.CHARGING

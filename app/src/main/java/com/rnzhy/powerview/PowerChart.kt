@@ -97,9 +97,9 @@ fun formatEnergy(wh: Double): String =
  */
 fun formatEnergyText(energy: ChartEnergy, plugSource: Boolean): String =
     if (plugSource) {
-        "用电${formatEnergy(energy.chargedWh)}"
+        (if (inEnglish) "Used ${formatEnergy(energy.chargedWh)}" else "用电${formatEnergy(energy.chargedWh)}")
     } else {
-        "充入${formatEnergy(energy.chargedWh)} 放电${formatEnergy(energy.dischargedWh)}"
+        (if (inEnglish) "In ${formatEnergy(energy.chargedWh)}  Out ${formatEnergy(energy.dischargedWh)}" else "充入${formatEnergy(energy.chargedWh)} 放电${formatEnergy(energy.dischargedWh)}")
     }
 
 /**
@@ -123,7 +123,7 @@ internal const val BUBBLE_TIMEOUT_MS = 5_000L
 
 /** 曲线的一次手势操作，交给外部改状态（内部不持有 panOffset / windowMs）。 */
 sealed interface ChartGesture {
-    /** 单指横向拖动：改变"往回看"的偏移量（毫秒）。正数 = 看更早的数据。 */
+    /** 单指横向拖动：改变“往回看”的偏移量（毫秒）。正数 = 看更早的数据。 */
     data class Pan(val deltaMs: Long) : ChartGesture
 
     /** 双指缩放：新的窗口长度（毫秒），[anchorShiftMs] 是缩放锚点带来的偏移修正。 */
@@ -272,8 +272,8 @@ internal fun PowerChart(
     onGesture: (ChartGesture) -> Unit = {},
     /** 手指在曲线上移动（或单击）时上报取到的样本；null = 读数结束。 */
     onInspect: (PowerSample?) -> Unit = {},
-    /** 底部中间的提示文案（由外部按"自动恢复"设置生成）。 */
-    hint: String = "← 拖动查看历史 · 双指缩放 →",
+    /** 底部中间的提示文案（由外部按“自动恢复”设置生成）。 */
+    hint: String = ui("← 拖动查看历史 · 双指缩放 →"),
     /**
      * 是否响应手势 / 弹气泡。
      *
@@ -432,7 +432,7 @@ internal fun PowerChart(
                     .weight(1f)
                     .height(resolvedHeight)
                     .onSizeChanged { plotSize = it }
-                    .pointerInput(interactive, locked) {
+                    .excludePanelSwipe().pointerInput(interactive, locked) {
                         // 按 x 取最近样本并弹气泡（十字交叉点用样本真实坐标）
                         fun showBubbleAt(x: Float, fingerY: Float) {
                             val w = size.width.toFloat().coerceAtLeast(1f)
@@ -486,7 +486,7 @@ internal fun PowerChart(
                     // 中间给一句提示。**不能整个组件换成空状态**——那样手势会跟着
                     // 消失，用户就再也滑不回有数据的时段了。
                     if (samples.isEmpty()) {
-                        val msg = "该时段暂无记录"
+                        val msg = ui("该时段暂无记录")
                         val measured = textMeasurer.measure(
                             msg,
                             TextStyle(fontSize = 12.sp, color = CodeColors.TextDim),

@@ -50,14 +50,14 @@ internal fun SatelliteSky(frame: SignalFrame?, tracking: Boolean, onToggle: (() 
     Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("GNSS 实时天空图", color = Color.White, fontSize = 14.sp)
+            Text(ui("GNSS 实时天空图"), color = Color.White, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
-            if (onToggle != null) SignalAction(if (tracking) "关闭测速" else "开启测速", C.Type, onToggle)
+            if (onToggle != null) SignalAction(if (tracking) ui("关闭测速") else ui("开启测速"), C.Type, onToggle)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("可见  $visible", color = C.Variable, fontSize = 13.sp)
-            Text("参与定位  $used", color = C.Type, fontSize = 13.sp)
-            Text("精度  ${metrics["精度 m"]?.display() ?: "—"} m", color = C.Function, fontSize = 13.sp)
+            Text((if (inEnglish) "Visible  $visible" else "可见  $visible"), color = C.Variable, fontSize = 13.sp)
+            Text((if (inEnglish) "Used  $used" else "参与定位  $used"), color = C.Type, fontSize = 13.sp)
+            Text(ui("精度  ") + "${metrics["精度 m"]?.display() ?: "—"} m", color = C.Function, fontSize = 13.sp)
         }
         if (tracking) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Canvas(Modifier.sizeIn(maxWidth = 360.dp).fillMaxWidth().aspectRatio(1f)) {
@@ -75,7 +75,7 @@ internal fun SatelliteSky(frame: SignalFrame?, tracking: Boolean, onToggle: (() 
                 drawCircle(Color(0xFF101C26), radius)
                 for (i in 1..3) drawCircle(Color(0xFF425765), radius * i / 3, style = Stroke(1.dp.toPx()))
                 for (i in 0..11) drawLine(Color(0xFF30404F), center, position(30f * i, 0f))
-                listOf("北", "东", "南", "西").forEachIndexed { i, label ->
+                listOf(ui("北"), ui("东"), ui("南"), ui("西")).forEachIndexed { i, label ->
                     val p = position(90f * i, 0f, radius + 11.dp.toPx())
                     canvas.drawText(label, p.x, p.y + paint.textSize / 3, paint)
                 }
@@ -123,10 +123,10 @@ internal fun SatelliteSky(frame: SignalFrame?, tracking: Boolean, onToggle: (() 
                     canvas.drawText(satellite.id.toString(), p.x, p.y + 9.dp.toPx(), paint)
                 }
             }
-            if (points.isEmpty()) Text("等待卫星数据", color = C.Text, fontSize = 13.sp)
+            if (points.isEmpty()) Text(ui("等待卫星数据"), color = C.Text, fontSize = 13.sp)
         }
         if (points.isNotEmpty()) {
-            Text("绿框表示参与定位   ·   参与 / 可见", color = C.Text, fontSize = 12.sp)
+            Text(ui("绿框表示参与定位   ·   参与 / 可见"), color = C.Text, fontSize = 12.sp)
             val systems = skySystems.keys.filter { system ->
                 system == GnssStatus.CONSTELLATION_BEIDOU || points.any { it.system == system }
             }
@@ -136,7 +136,7 @@ internal fun SatelliteSky(frame: SignalFrame?, tracking: Boolean, onToggle: (() 
                         val (flag, name) = skySystems.getValue(system)
                         val group = points.filter { it.system == system }
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Text("$flag  $name", color = C.Text, fontSize = 12.sp)
+                            Text("$flag  ${ui(name)}", color = C.Text, fontSize = 12.sp)
                             Spacer(Modifier.weight(1f))
                             Text("${group.count { it.used }}/${group.size}", color = C.Type, fontSize = 12.sp)
                         }

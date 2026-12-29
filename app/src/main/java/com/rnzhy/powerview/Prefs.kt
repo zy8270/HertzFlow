@@ -13,7 +13,7 @@ enum class ChartWindow(val minutes: Int) {
     val millis: Long get() = minutes * 60_000L
 
     val label: String
-        get() = if (minutes >= 60) "${minutes / 60} 小时" else "$minutes 分钟"
+        get() = if (minutes >= 60) (if (inEnglish) "${minutes / 60} h" else "${minutes / 60} 小时") else (if (inEnglish) "$minutes min" else "$minutes 分钟")
 
     val shortLabel: String
         get() = if (minutes >= 60) "${minutes / 60}h" else "${minutes}m"
@@ -39,13 +39,15 @@ fun formatWindowLabel(ms: Long): String {
 }
 
 /** 曲线停摆（锁定 / 拖动历史）后自动回到实时的等待时长选项；0 = 不自动恢复。 */
-enum class AutoRestore(val minutes: Int, val label: String) {
+enum class AutoRestore(val minutes: Int, private val rawLabel: String) {
     MIN1(1, "1 分钟"),
     MIN3(3, "3 分钟"),
     MIN5(5, "5 分钟"),
     MIN10(10, "10 分钟"),
     NEVER(0, "不自动恢复"),
     ;
+
+    val label get() = ui(rawLabel)
 
     companion object {
         val Default = MIN3
@@ -63,13 +65,15 @@ enum class ViewMode { CHART, LIST }
  * 功率是主曲线**常驻**、不可关闭，所以不在勾选列表里（按钮里也没有它）；
  * 电量顶替了原来功率按钮的位置。勾选集合允许为空——空时曲线只剩功率。
  */
-enum class Metric(val label: String, val unit: String) {
+enum class Metric(private val rawLabel: String, val unit: String) {
     POWER("功率", "W"),
     LEVEL("电量", "%"),
     VOLTAGE("电压", "V"),
     CURRENT("电流", "A"),
     TEMPERATURE("温度", "°C"),
     ;
+
+    val label get() = ui(rawLabel)
 
     companion object {
         /** 勾选按钮的候选集（不含功率）。 */
@@ -85,7 +89,7 @@ data class SampleRate(val tenths: Int) {
     init { require(tenths in MIN..MAX) }
 
     val intervalMs: Long get() = tenths * 100L
-    val label: String get() = "${tenths / 10}.${tenths % 10} 秒"
+    val label: String get() = (if (inEnglish) "${tenths / 10}.${tenths % 10} s" else "${tenths / 10}.${tenths % 10} 秒")
 
     companion object {
         const val MIN = 1
@@ -178,13 +182,15 @@ data class AppSettings(
     val showDebugPanel: Boolean = true,
     /** 列表视图的展示间隔：1 秒 = 每条都展示，其余按时间取整点抽样。 */
     val listIntervalMs: Long = 1_000L,
-    /** 用户主动点了"停止"。为 true 时保活机制不再自动拉起服务。 */
+    /** 用户主动点了“停止”。为 true 时保活机制不再自动拉起服务。 */
     val userStopped: Boolean = false,
     /** 当前曲线数据源："" = 本机电池，否则为插座 did。 */
     val miActiveDid: String = "",
     val signalSelected: Boolean = false,
     // null 表示还没选择过信号源。只在首次选择时默认启用，之后尊重手动停录。
     val recordSignal: Boolean? = null,
+    val homeOrder: List<String> = emptyList(),
+    val disabledSignals: Set<Int> = emptySet(),
     /**
      * 本机电池是否记录。
      *
@@ -196,7 +202,7 @@ data class AppSettings(
      * **被用户关掉记录**的插座 did 集合（存"关闭"而不是"开启"，
      * 这样新发现的插座默认就是开启的，不需要额外迁移逻辑）。
      *
-     * 关掉的插座不再发起任何网络请求（省电），但记录文件保留。
+     * 停录时保留历史数据，只联网同步通断状态。
      */
     val disabledPlugs: Set<String> = emptySet(),
 )
@@ -228,6 +234,7 @@ object Prefs {
     private const val KEY_USER_STOPPED = "user_stopped"
     private const val KEY_MI_ACTIVE = "mi_active_did"
     private const val KEY_SIGNAL_SELECTED = "signal_selected"
+    private const val KEY_DISABLED_SIGNALS = "disabled_signal_tabs"
     private const val KEY_RECORD_SIGNAL = "record_signal"
     private const val KEY_RECORD_BATTERY = "record_battery"
     private const val KEY_DISABLED_PLUGS = "disabled_plugs"
@@ -321,7 +328,9 @@ object Prefs {
 
     fun selectSignal() = update { it.copy(signalSelected = true, recordSignal = it.recordSignal ?: true) }
 
-    fun setRecordSignal(enabled: Boolean) = update { it.copy(recordSignal = enabled) }
+    fun setHomeOrder(ids: List<String>) = update { it.copy(homeOrder = ids) }
+
+    fun setSignalRecording(tab: Int, enabled: Boolean) = update { it.withSignalRecording(tab, enabled) }
 
     /** 本机电池记录开关。 */
     fun setRecordBattery(enabled: Boolean) = update { it.copy(recordBattery = enabled) }
@@ -371,6 +380,8 @@ object Prefs {
             putBoolean(KEY_USER_STOPPED, next.userStopped)
             putString(KEY_MI_ACTIVE, next.miActiveDid)
             putBoolean(KEY_SIGNAL_SELECTED, next.signalSelected)
+            putString("home_order", next.homeOrder.joinToString(","))
+            putStringSet(KEY_DISABLED_SIGNALS, next.disabledSignals.map { it.toString() }.toSet())
             next.recordSignal?.let { putBoolean(KEY_RECORD_SIGNAL, it) }
             putBoolean(KEY_RECORD_BATTERY, next.recordBattery)
             putStringSet(KEY_DISABLED_PLUGS, next.disabledPlugs)
@@ -416,6 +427,8 @@ object Prefs {
             userStopped = p.getBoolean(KEY_USER_STOPPED, false),
             miActiveDid = p.getString(KEY_MI_ACTIVE, "") ?: "",
             signalSelected = p.getBoolean(KEY_SIGNAL_SELECTED, false),
+            homeOrder = p.getString("home_order", null).orEmpty().split(",").filter { it.isNotBlank() },
+            disabledSignals = p.getStringSet(KEY_DISABLED_SIGNALS, null).orEmpty().mapNotNull { it.toIntOrNull() }.toSet(),
             recordSignal = if (p.contains(KEY_RECORD_SIGNAL)) p.getBoolean(KEY_RECORD_SIGNAL, false) else null,
             recordBattery = p.getBoolean(KEY_RECORD_BATTERY, true),
             disabledPlugs = p.getStringSet(KEY_DISABLED_PLUGS, null)?.toSet() ?: emptySet(),
@@ -426,3 +439,15 @@ object Prefs {
 internal fun AppSettings.forNewLaunch() = copy(
     signalSelected = true, recordSignal = recordSignal ?: true, userStopped = false
 )
+
+internal val signalTabs = (0..3).toSet()
+
+internal fun AppSettings.recordsSignal(tab: Int) =
+    recordSignal == true && tab in signalTabs && tab !in disabledSignals
+
+internal fun AppSettings.withSignalRecording(tab: Int, enabled: Boolean): AppSettings {
+    require(tab in signalTabs)
+    val current = if (recordSignal == true) signalTabs - disabledSignals else emptySet()
+    val next = if (enabled) current + tab else current - tab
+    return copy(recordSignal = next.isNotEmpty(), disabledSignals = signalTabs - next)
+}

@@ -24,24 +24,36 @@ import android.view.animation.DecelerateInterpolator
 import androidx.annotation.MainThread
 import androidx.core.animation.doOnEnd
 import androidx.core.graphics.withSave
-import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal data class OverlayReading(val text: String, val charging: Boolean, val plug: Boolean, val signal: SignalReading? = null)
+internal data class OverlayReading(
+    val text: String, val charging: Boolean, val plug: Boolean, val signal: SignalReading? = null,
+    val unit: String = signal?.unit ?: Metric.POWER.unit,
+)
 
-/** 由服务在后台解析，插座离线时只读同一台设备的最后一条记录。 */
-internal fun overlayReading(settings: AppSettings, info: PowerInfo?, live: Map<String, PlugLive>): OverlayReading {
+internal fun overlayMetric(choice: String?, available: Collection<Metric>): Metric =
+    available.firstOrNull { it.name == choice } ?: Metric.POWER
+
+/** 与首页使用同一指标、换算和精度。插座没有实时值时才查本机记录。 */
+internal fun overlayReading(
+    settings: AppSettings, info: PowerInfo?, live: Map<String, PlugLive>, choice: String?,
+): OverlayReading {
     val did = settings.miActiveDid
     val plug = did.isNotEmpty()
-    val power = if (plug) {
-        live[did]?.reading?.displayPowerW() ?: PlugManager.recorder(did).lastSample()?.rawPowerW
+    val available = if (plug) PlugManager.profiles.value[did].extraMetrics() else Metric.Togglable
+    val metric = overlayMetric(choice, available)
+    val value = if (did in settings.disabledPlugs) null else if (plug) {
+        plugValue(live[did], null, metric)
+            ?: plugValue(null, PlugManager.recorder(did).lastSample(), metric)
     } else {
-        info?.powerW?.toFloat() ?: PowerRecorder.latest.value?.powerW(DisplayScale.of(settings))
+        val scale = DisplayScale.of(settings)
+        batteryValue(info, scale, metric)
+            ?: if (info == null) PowerRecorder.latest.value?.valueOf(metric, scale) else null
     }
     val charging = plug || (info?.isCharging ?: PowerRecorder.latest.value?.charging ?: false)
-    val text = if (power != null && power.isFinite()) String.format(Locale.US, "%.1f", power) else "--.-"
-    return OverlayReading(text, charging, plug)
+    val text = value?.takeIf { it.isFinite() }?.let { formatValue(it, metric) } ?: "—"
+    return OverlayReading(text, charging, plug, unit = metric.unit)
 }
 
 /** 按格式化后的位数确定实际窗口宽度。等宽数字保证同位数刷新时不重新布局。 */
@@ -113,7 +125,7 @@ internal class PowerOverlayView @JvmOverloads constructor(
 
     private fun updateWidth() {
         unitWidth = reading.signal?.let { maxOf(unit.measureText(it.unit), unit.textSize * 1.6f) }
-            ?: maxOf(unit.measureText("W"), unit.measureText("+"), unit.measureText("-"))
+            ?: maxOf(unit.measureText(reading.unit), unit.measureText("+"), unit.measureText("-"))
         val text = reading.text
         var textWidth = 0f
         for (i in text.indices) {
@@ -129,7 +141,7 @@ internal class PowerOverlayView @JvmOverloads constructor(
 
     fun render(next: OverlayReading) {
         if (reading == next) return
-        val textChanged = reading.text != next.text || reading.signal?.unit != next.signal?.unit
+        val textChanged = reading.text != next.text || reading.unit != next.unit
         if (next.signal?.health == CellHealth.FRESH &&
             next.signal.measuredAtMs != reading.signal?.measuredAtMs) {
             litUntil = SystemClock.elapsedRealtime() + 360L
@@ -144,11 +156,11 @@ internal class PowerOverlayView @JvmOverloads constructor(
 
     private fun setReadout() {
         contentDescription = reading.signal?.let { "${it.source} ${it.number} ${it.unit}" }
-            ?: "${if (reading.charging) "+" else "-"}${reading.text} W"
+            ?: "${if (reading.charging) "+" else "-"}${reading.text} ${reading.unit}"
     }
 
     override fun onDraw(canvas: Canvas) {
-        // 按这一帧的实际宽度从右向左画，窗口变宽/变窄时小数点和 W 的右边距不变。
+        // 按这一帧的实际宽度从右向左画，窗口变宽/变窄时小数点和单位 的右边距不变。
         val unitCenter = width - paddingPx - unitWidth / 2f
         val numberRight = width - paddingPx - unitWidth - gapPx
         val slotWidth = (numberRight - paddingPx).coerceAtLeast(1f)
@@ -183,7 +195,7 @@ internal class PowerOverlayView @JvmOverloads constructor(
             canvas.drawText(if (reading.charging) "+" else "-", unitCenter, signBaseline, unit)
         }
         unit.color = number.color
-        canvas.drawText(signal?.unit ?: "W", unitCenter, baseline, unit)
+        canvas.drawText(reading.unit, unitCenter, baseline, unit)
     }
 }
 

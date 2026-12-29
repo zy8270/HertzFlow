@@ -73,14 +73,14 @@ private fun Field(label: String, value: String?) {
 private fun PublicAddress(link: WifiConnection, result: String?, onResult: (String) -> Unit, copy: () -> Unit) {
     val target = link.network
     if (!link.isDefault || target == null) {
-        Field("公网 / ISP", "Wi-Fi 不是默认出口")
+        Field(ui("公网 / ISP"), ui("Wi-Fi 不是默认出口"))
         return
     }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember(target, link.mac) { mutableStateOf(false) }
-    Field("公网 / ISP", result)
-    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = copy, onLongClickLabel = "打开复制菜单", onClick = {
+    Field(ui("公网 / ISP"), result)
+    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = copy, onLongClickLabel = ui("打开复制菜单"), onClick = {
         if (loading) return@combinedClickable
         loading = true
         scope.launch {
@@ -89,15 +89,15 @@ private fun PublicAddress(link: WifiConnection, result: String?, onResult: (Stri
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                onResult("查询失败，请稍后重试")
+                onResult(ui("查询失败，请稍后重试"))
             } finally {
                 loading = false
             }
         }
     }).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (result == null) "公网 IP / ISP" else "刷新公网信息", color = muted, fontSize = 12.sp)
+        Text(if (result == null) ui("公网 IP / ISP") else ui("刷新公网信息"), color = muted, fontSize = 12.sp)
         Spacer(Modifier.weight(1f))
-        Text(if (loading) "正在查询…" else "通过 ipinfo.io 查询  ›", color = C.PowerLine, fontSize = 12.sp)
+        Text(if (loading) ui("正在查询…") else ui("通过 ipinfo.io 查询  ›"), color = C.PowerLine, fontSize = 12.sp)
     }
 }
 
@@ -130,33 +130,33 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
     fun metric(key: String, unit: String) = metrics[key]?.let { "${it.display()} $unit" } ?: "—"
     val ap = if (historic) null else scan.points.firstOrNull { it.mac.equals(link?.mac, true) }
     val band = wifiBandTag(frequency ?: ap?.frequency)
-    val ssid = radio?.status?.takeIf { it.isNotBlank() } ?: "名称受限"
+    val ssid = radio?.displayStatus()?.takeIf { it.isNotBlank() } ?: ui("名称受限")
     var publicInfo by remember(link?.network, link?.mac, ssid) { mutableStateOf<String?>(null) }
     val details = linkedMapOf<String, String>()
     fun row(label: String, value: String?) {
         if (!value.isNullOrBlank()) details[label] = value
     }
     if (historic) {
-        row("时间", sample?.time?.signalTime("yyyy-MM-dd HH:mm:ss"))
-        row("网络", sample?.network)
-        row("接入点", radio?.details)
-        metrics.forEach { (k, v) -> row(k, v.display()) }
+        row(ui("时间"), sample?.time?.signalTime("yyyy-MM-dd HH:mm:ss"))
+        row(ui("网络"), sample?.network?.let(::signalText))
+        row(ui("接入点"), radio?.details?.let(::signalText))
+        metrics.forEach { (k, v) -> row(ui(k), v.display()) }
     } else if (link != null) {
-        row("接入点", ap?.vendor)
+        row(ui("接入点"), ap?.vendor)
         row("BSSID", link.mac)
-        row("标准 / 安全", listOfNotNull(link.protocol?.substringAfter(" · ") ?: ap?.standard, link.security).joinToString(" · "))
-        row("频段 / 带宽", listOfNotNull(band?.removeSuffix("G")?.plus(" GHz"),
+        row(ui("标准 / 安全"), listOfNotNull(link.protocol?.substringAfter(" · ") ?: ap?.standard, link.security).joinToString(" · "))
+        row(ui("频段 / 带宽"), listOfNotNull(band?.removeSuffix("G")?.plus(" GHz"),
             ap?.bandwidth?.takeUnless { it == "—" }?.let { "$it MHz" }).joinToString(" · "))
-        row("链路收 / 发", metric("接收 Mbps", "Mbps") + " / " + metric("发送 Mbps", "Mbps"))
+        row(ui("链路收 / 发"), metric("接收 Mbps", "Mbps") + " / " + metric("发送 Mbps", "Mbps"))
         fun rate(key: String) = metrics[key]?.let { it.metricText(key) + " Mbps" } ?: "—"
-        row("下行 / 上行", rate(WIFI_DOWN) + " / " + rate(WIFI_UP))
+        row(ui("下行 / 上行"), rate(WIFI_DOWN) + " / " + rate(WIFI_UP))
         row("IPv4", link.ipv4)
         row("IPv6", link.ipv6)
-        row("IPv6 网关", link.gateway6)
+        row(ui("IPv6 网关"), link.gateway6)
         row("DHCP", link.dhcp)
         row("DNS", link.dns)
-        row("私人 DNS", link.privateDns)
-        row("网络接口", link.iface)
+        row(ui("私人 DNS"), link.privateDns)
+        row(ui("网络接口"), link.iface)
     } else return
     val protocol = if (historic) null else link?.protocol?.substringBefore(" · ") ?: ap?.standard
     val channel = frequency?.let { wifiChannel(it) }
@@ -165,25 +165,25 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
     val copy: () -> Unit = {
         val summary = linkedMapOf("SSID" to ssid)
         if (!historic && link != null) {
-            summary["网络状态"] = link.state
-            summary["本机"] = Build.MODEL
-            summary["信号"] = metric("RSSI dBm", "dBm")
-            summary["链路"] = metric("链路 Mbps", "Mbps")
-            summary["频率"] = metric("频率 MHz", "MHz")
-            summary["信道"] = channel?.toString() ?: "—"
-            summary["路由器"] = link.gateway ?: "—"
-            summary["协议"] = protocol ?: "—"
+            summary[ui("网络状态")] = link.state
+            summary[ui("本机")] = Build.MODEL
+            summary[ui("信号")] = metric("RSSI dBm", "dBm")
+            summary[ui("链路")] = metric("链路 Mbps", "Mbps")
+            summary[ui("频率")] = metric("频率 MHz", "MHz")
+            summary[ui("信道")] = channel?.toString() ?: "—"
+            summary[ui("路由器")] = link.gateway ?: "—"
+            summary[ui("协议")] = protocol ?: "—"
         }
         summary.putAll(details)
-        if (!historic) summary["公网 / ISP"] = if (link?.isDefault != true || link.network == null)
-            "Wi-Fi 不是默认出口" else publicInfo ?: "未查询"
-        menu.open("Wi-Fi 网络信息", wifiClipboard(summary))
+        if (!historic) summary[ui("公网 / ISP")] = if (link?.isDefault != true || link.network == null)
+            ui("Wi-Fi 不是默认出口") else publicInfo ?: ui("未查询")
+        menu.open(ui("Wi-Fi 网络信息"), wifiClipboard(summary))
     }
-    val action = if (expanded) "收起" else "展开"
+    val action = if (expanded) ui("收起") else ui("展开")
     Column(menu.track(Modifier.fillMaxWidth()).background(C.Panel, RoundedCornerShape(10.dp))
-        .semantics { stateDescription = if (historic) "历史" else if (expanded) "已展开" else "已收起" }
-        .combinedClickable(role = Role.Button, onLongClick = copy, onLongClickLabel = "打开复制菜单",
-            onClickLabel = if (historic) "打开复制菜单" else action + "网络信息",
+        .semantics { stateDescription = if (historic) ui("历史") else if (expanded) ui("已展开") else ui("已收起") }
+        .combinedClickable(role = Role.Button, onLongClick = copy, onLongClickLabel = ui("打开复制菜单"),
+            onClickLabel = if (historic) ui("打开复制菜单") else action + (if (inEnglish) " network info" else ui("网络信息")),
             onClick = {
                 if (historic) copy() else {
                     expanded = !expanded
@@ -198,7 +198,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
                 band?.let { WifiTag(it, C.PowerLine) }
                 wifiGenerationTag(protocol)?.let { WifiTag(it, C.Type) }
             }
-            Text(if (historic) "历史 · 复制" else action + "详情", color = C.PowerLine, fontSize = 12.sp)
+            Text(if (historic) ui("历史 · 复制") else action + (if (inEnglish) " details" else "详情"), color = C.PowerLine, fontSize = 12.sp)
             if (!historic) Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = C.PowerLine,
                 modifier = Modifier.size(20.dp).turnTo(if (expanded) 180f else 0f))
         }
@@ -212,7 +212,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 DeviceIcon(false)
-                ConnectionLine("本机", true)
+                ConnectionLine(ui("本机"), true)
                 ConnectionLine(Build.MODEL)
                 ConnectionLine(link.ipv4?.substringBefore("/") ?: "—")
             }
@@ -221,7 +221,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
                 ConnectionLine(metric("RSSI dBm", "dBm"), true)
                 ConnectionLine(metric("链路 Mbps", "Mbps"))
                 ConnectionLine(metric("频率 MHz", "MHz"))
-                ConnectionLine(channel?.let { "信道 $it" } ?: "信道 —")
+                ConnectionLine(channel?.let { (if (inEnglish) "Ch $it" else "信道 $it") } ?: ui("信道 —"))
                 Canvas(Modifier.fillMaxWidth(.82f).height(14.dp)) {
                     val y = size.height / 2
                     val w = size.width
@@ -234,7 +234,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
             Box(Modifier.fillMaxHeight().width(1.dp).background(C.GridAxis))
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 DeviceIcon(true)
-                ConnectionLine("路由器", true)
+                ConnectionLine(ui("路由器"), true)
                 ConnectionLine(link.gateway ?: "—")
                 ConnectionLine(protocol ?: "—")
             }
@@ -242,7 +242,7 @@ internal fun WifiInfoPanel(link: WifiConnection?, scan: ScanView, sample: Signal
         AnimatedVisibility(visible = expanded, enter = expandVertically(), exit = shrinkVertically()) {
             Column {
                 HorizontalDivider(Modifier.padding(bottom = 4.dp), color = C.GridAxis)
-                Field("网络状态", link.state)
+                Field(ui("网络状态"), link.state)
                 details.forEach { (k, v) -> Field(k, v) }
                 HorizontalDivider(Modifier.padding(top = 4.dp), color = C.GridAxis)
                 PublicAddress(link, publicInfo, { publicInfo = it }, copy)

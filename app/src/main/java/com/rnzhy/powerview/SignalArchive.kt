@@ -58,16 +58,29 @@ internal fun List<File>.chartFrames(
     var max: SignalFrame? = null
     var peakDown: SignalFrame? = null
     var peakUp: SignalFrame? = null
+    var peakPing: SignalFrame? = null
+    var peakPublic: SignalFrame? = null
+    var peakGatewayLoss: SignalFrame? = null
+    var peakPublicLoss: SignalFrame? = null
+    var lostGateway: SignalFrame? = null
+    var lostPublic: SignalFrame? = null
     var low = Double.POSITIVE_INFINITY
     var high = Double.NEGATIVE_INFINITY
     fun flush() {
-        result.addAll(listOfNotNull(first, min, max, peakDown, peakUp, last).distinctBy { it.time }.sortedBy { it.time })
+        result.addAll(listOfNotNull(first, min, max, peakDown, peakUp, peakPing, peakPublic,
+            peakGatewayLoss, peakPublicLoss, lostGateway, lostPublic, last).distinctBy { it.time }.sortedBy { it.time })
         first = null
         last = null
         min = null
         max = null
         peakDown = null
         peakUp = null
+        peakPing = null
+        peakPublic = null
+        peakGatewayLoss = null
+        peakPublicLoss = null
+        lostGateway = null
+        lostPublic = null
         low = Double.POSITIVE_INFINITY
         high = Double.NEGATIVE_INFINITY
     }
@@ -83,6 +96,12 @@ internal fun List<File>.chartFrames(
             val values = frame.radios.getOrNull(tab)?.values.orEmpty()
             if (tab == 2) {
                 if ((values[WIFI_DOWN] ?: -1.0) > (peakDown?.radios?.get(tab)?.values?.get(WIFI_DOWN) ?: -1.0)) peakDown = frame
+                if (values.lostPing(WIFI_PING)) lostGateway = frame
+                if (values.lostPing(PUBLIC_PING)) lostPublic = frame
+                if ((values[WIFI_LOSS] ?: 0.0) > (peakGatewayLoss?.radios?.get(tab)?.values?.get(WIFI_LOSS) ?: 0.0)) peakGatewayLoss = frame
+                if ((values[PUBLIC_LOSS] ?: 0.0) > (peakPublicLoss?.radios?.get(tab)?.values?.get(PUBLIC_LOSS) ?: 0.0)) peakPublicLoss = frame
+                if ((values[PUBLIC_PING] ?: -1.0) > (peakPublic?.radios?.get(tab)?.values?.get(PUBLIC_PING) ?: -1.0)) peakPublic = frame
+                if ((values[WIFI_PING] ?: -1.0) > (peakPing?.radios?.get(tab)?.values?.get(WIFI_PING) ?: -1.0)) peakPing = frame
                 if ((values[WIFI_UP] ?: -1.0) > (peakUp?.radios?.get(tab)?.values?.get(WIFI_UP) ?: -1.0)) peakUp = frame
             }
             val power = values[primarySignalMetric(tab, values)] ?: return@signalRange

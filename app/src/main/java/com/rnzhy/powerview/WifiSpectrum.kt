@@ -82,7 +82,7 @@ internal fun WifiFilters.WifiSpectrum(view: ScanView, list: Boolean) {
     if (!list) Column(panel) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("信道场图", Modifier.weight(1f), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(ui("信道场图"), Modifier.weight(1f), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             bands.forEach { band ->
                 FilterChip(band.label, band in active) {
                     val bit = 1 shl band.ordinal
@@ -93,18 +93,18 @@ internal fun WifiFilters.WifiSpectrum(view: ScanView, list: Boolean) {
             }
         }
         Spacer(Modifier.height(5.dp))
-        Text(if (focus != null) "${focus.label}  ·  ${focus.level} dBm  ·  信道 ${focus.channel}"
+        Text(if (focus != null) (if (inEnglish) "${focus.label}  ·  ${focus.level} dBm  ·  Ch ${focus.channel}" else "${focus.label}  ·  ${focus.level} dBm  ·  信道 ${focus.channel}")
             else view.message, color = focus?.tint() ?: muted, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
         if (points.isNotEmpty()) ChannelPlot(points, focus)
-        else if (view.points.isNotEmpty()) Text("所选频段暂无热点", color = muted, fontSize = 12.sp)
+        else if (view.points.isNotEmpty()) Text(ui("所选频段暂无热点"), color = muted, fontSize = 12.sp)
     } else Column(panel) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("热点列表 · ${rows.size}", Modifier.weight(1f), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text((if (inEnglish) "Access points · ${rows.size}" else "热点列表 · ${rows.size}"), Modifier.weight(1f), color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             FilterChip("MAC", mac) { mac = !mac }
             FilterChip("AP", all) { all = !all; selected = null }
         }
-        Text(if (all) "每行一个接入点  ·  横滑查看更多 · 长按复制" else "同名仅显示最强信号  ·  横滑查看更多 · 长按复制",
+        Text(if (all) ui("每行一个接入点  ·  横滑查看更多 · 长按复制") else ui("同名仅显示最强信号  ·  横滑查看更多 · 长按复制"),
             color = muted, fontSize = 10.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 4.dp))
         HotspotTable(rows, mac, focus) { selected = if (selected == it.mac) null else it.mac }
     }
@@ -113,7 +113,7 @@ internal fun WifiFilters.WifiSpectrum(view: ScanView, list: Boolean) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, select: (Hotspot) -> Unit) {
-    val columns = listOf("名称", if (mac) "MAC" else "设备 / MAC", "强度 dBm", "频率 MHz", "信道", "带宽 MHz", "标准")
+    val columns = listOf(ui("名称"), if (mac) "MAC" else ui("设备 / MAC"), ui("强度 dBm"), ui("频率 MHz"), ui("信道"), ui("带宽 MHz"), ui("标准"))
     val scroll = rememberScrollState()
     val values = remember(rows, mac) {
         rows.map { ap -> listOf(ap.label, if (mac) ap.mac else ap.vendor ?: ap.mac,
@@ -134,7 +134,7 @@ private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, sel
     }
     val menu = remember { WifiCopyMenu() }
     menu.Display()
-    Column(menu.track(Modifier).horizontalScroll(scroll).width(widths.reduce { a,b -> a + b })) {
+    Column(menu.track(Modifier).excludePanelSwipe().horizontalScroll(scroll).width(widths.reduce { a,b -> a + b })) {
         for (i in -1 until rows.size) {
             val ap = rows.getOrNull(i)
             val tint = ap?.tint() ?: muted
@@ -147,8 +147,8 @@ private fun HotspotTable(rows: List<Hotspot>, mac: Boolean, focus: Hotspot?, sel
             }
             Row(Modifier.fillMaxWidth().background(fill)
                 .then(if (ap != null) Modifier.combinedClickable(
-                    onClick = { select(ap) }, onLongClickLabel = "打开复制菜单",
-                    onLongClick = { menu.open("热点列表", hotspotTableText(rows), ap.copyText()) }
+                    onClick = { select(ap) }, onLongClickLabel = ui("打开复制菜单"),
+                    onLongClick = { menu.open(ui("热点列表"), hotspotTableText(rows), ap.copyText()) }
                 ) else Modifier)
                 .padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                 cells.forEachIndexed { j, text ->

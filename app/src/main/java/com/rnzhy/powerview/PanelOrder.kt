@@ -5,18 +5,19 @@ enum class SignalPanel(val label: String) {
     SKY("GNSS 天空图"), INFO("网络信息"), NEIGHBORS("邻区列表")
 }
 
-enum class PanelPage(val tab: Int, val title: String, val defaults: List<SignalPanel>) {
+enum class PanelPage(val tab: Int, private val rawTitle: String, val defaults: List<SignalPanel>) {
     SIM1(0, "卡 1", listOf(SignalPanel.CHART, SignalPanel.INFO, SignalPanel.NEIGHBORS)),
     SIM2(1, "卡 2", listOf(SignalPanel.CHART, SignalPanel.INFO, SignalPanel.NEIGHBORS)),
-    WIFI(2, "Wi-Fi", listOf(SignalPanel.CONNECTION, SignalPanel.CHART, SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS)),
+    WIFI(2, "Wi-Fi", listOf(SignalPanel.CHART, SignalPanel.CONNECTION, SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS)),
     LOCATION(3, "定位", listOf(SignalPanel.SKY, SignalPanel.CHART, SignalPanel.INFO));
 
+    val title get() = ui(rawTitle)
     val key get() = "panel_order_$name"
 
     fun titleFor(panel: SignalPanel) = when {
-        this == LOCATION && panel == SignalPanel.CHART -> "时速曲线"
-        (this == SIM1 || this == SIM2) && panel == SignalPanel.INFO -> "网络与服务小区"
-        else -> panel.label
+        this == LOCATION && panel == SignalPanel.CHART -> ui("时速曲线")
+        (this == SIM1 || this == SIM2) && panel == SignalPanel.INFO -> ui("网络与服务小区")
+        else -> ui(panel.label)
     }
 
     fun decode(raw: String?): PanelOrder {

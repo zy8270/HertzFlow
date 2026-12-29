@@ -4,6 +4,69 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeDisplayTest {
+    @Test fun hintRequiresFirstLauncherCreationInProcess() {
+        val launch = LaunchHintGate()
+        assertTrue(launch.consume(true, true))
+        assertFalse(launch.consume(true, true))
+        val notification = LaunchHintGate()
+        assertFalse(notification.consume(true, false))
+        assertFalse(notification.consume(true, true))
+        val restored = LaunchHintGate()
+        assertFalse(restored.consume(false, true))
+        assertFalse(restored.consume(true, true))
+    }
+
+    @Test fun hintReturnsOnLaunchOnlyUntilOptOut() {
+        val state = HeadlineState()
+        assertFalse(state.hintPending)
+        state.startHint(disabled = false)
+        assertTrue(state.hintPending)
+        state.dismissHint()
+        state.select("signal_2", WIFI_PING)
+        assertFalse(state.hintPending)
+        state.startHint(disabled = false)
+        assertTrue(state.hintPending)
+        state.startHint(disabled = true)
+        assertFalse(state.hintPending)
+        assertFalse(HeadlineState().apply { startHint(disabled = true) }.hintPending)
+    }
+
+    @Test fun wifiOverlayFollowsHeadlineAndKeepsSignalBars() {
+        val values = mapOf("RSSI dBm" to -68.0, WIFI_PING to 2.36, PUBLIC_PING to 36.2,
+            WIFI_LOSS to 0.0, PUBLIC_LOSS to 3.3333, WIFI_DOWN to 0.123)
+        val wifi = Radio("Wi-Fi", "AP", values = values)
+        val frame = SignalFrame(1000, "Wi-Fi", listOf(Radio("", ""), Radio("", ""), wifi))
+        val headline = SignalReadout(2, values.keys.toList(), values, false)
+        assertEquals("signal_2", signalHeadlineKey(2))
+        for (key in values.keys + "") {
+            val reading = selectedSignalReading(frame, 2, key, 1200, 1200)
+            assertEquals(headline.reading(key).text, reading.number)
+            assertEquals(headline.reading(key).unit, reading.unit)
+            assertEquals(3, reading.bars)
+        }
+        val lost = frame.copy(radios = frame.radios.dropLast(1) + wifi.copy(values = values - WIFI_PING))
+        for (sample in listOf(lost, null, frame.copy(time = -20000))) {
+            val reading = selectedSignalReading(sample, 2, WIFI_PING, 1200, 1200)
+            assertEquals("—", reading.number)
+            assertEquals("ms", reading.unit)
+        }
+    }
+
+    @Test fun separateOverlayChoicesForBatteryPlugAndSim() {
+        assertEquals("battery", powerHeadlineKey(""))
+        assertEquals("plug_1", powerHeadlineKey("1"))
+        assertEquals(Metric.VOLTAGE, overlayMetric("VOLTAGE", Metric.Togglable))
+        assertEquals(Metric.POWER, overlayMetric("VOLTAGE", emptySet()))
+        val radio = Radio("卡1", "服务中", values = mapOf("SS-RSRP dBm" to -97.0, "SS-SINR dB" to 8.0),
+            measuredAtMs = 1000)
+        val frame = SignalFrame(1000, "", listOf(radio))
+        val reading = selectedSignalReading(frame, 0, "SS-SINR dB", 1100, 1100)
+        assertEquals("8", reading.number)
+        assertEquals("dB", reading.unit)
+        assertEquals(CellHealth.FRESH, reading.health)
+        assertEquals("—", selectedSignalReading(frame.copy(time = 15000), 0, "SS-SINR dB", 15000, 15000).number)
+    }
+
     @Test fun hotspotCopyKeepsRowsAndIncludesOffscreenColumns() {
         val ap = Hotspot("A中\nB\tC", "aa:bb:cc:dd:ee:ff", "厂商", -60, 2412, 20, 0, 0, "Wi-Fi 4", true)
         val other = ap.copy(name = "another network", mac = "00:11:22:33:44:55")

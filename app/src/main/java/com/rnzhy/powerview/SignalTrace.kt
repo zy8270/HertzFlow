@@ -95,13 +95,13 @@ internal object SignalTrace {
                         lastMinute = now / 60000
                     }
                     if (enabled) {
-                        val slot = app.getSharedPreferences("signal_chart", 0).getInt("tab", 0)
+                        val slot = app.signalTabIndex()
                         val foreground = PowerState.appForeground.value
                         if (slot in 0..1 && (!foreground || active)) {
                             val frame = SignalService.latest.value
                             val s = liveReading(frame, slot, now, SystemClock.elapsedRealtime())
                             store.append(now, "ms=" + SystemClock.elapsedRealtime() +
-                                " fg=$foreground sim=" + (slot + 1) + " rec=" + SignalService.recording.value +
+                                " fg=$foreground sim=" + (slot + 1) + " rec=" + SignalService.isRecording(slot) +
                                 " frame=" + frame?.time + " " + sources.get(slot) +
                                 " live=" + s.number + ":" + s.health + " render=$target draw=$painted" +
                                 " deferred=$pending retry=$lastRetry err=$lastError")

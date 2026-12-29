@@ -3,7 +3,11 @@ package com.rnzhy.powerview
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,17 +44,19 @@ import java.util.Locale
 /**
  * 导出日期选择日历。
  *
- * 只有**有数据的日期**可以点击（[availableDays] 为 yyyyMMdd 集合），
- * 其余日期灰显不可点。默认展示最近有数据的那个月。
+ * 蓝色标记有记录的日期，空白日期也可作为范围边界。
  */
 @Composable
-fun ExportDatePickerDialog(
-    availableDays: Set<String>,
+internal fun ExportDatePickerDialog(
+    availableDays: Set<String>?,
     onDismiss: () -> Unit,
-    onPick: (String) -> Unit,
+    onRange: (ExportDays) -> Unit,
 ) {
     // 默认定位到最近有数据的月份
-    val latestDay = remember(availableDays) { availableDays.maxOrNull() }
+    var range by remember { mutableStateOf<ExportDays?>(null) }
+    val today = remember { System.currentTimeMillis().signalTime("yyyyMMdd") }
+    val latestDay = remember(availableDays) { availableDays?.maxOrNull() }
+    val canExport = range?.hasRecords(availableDays.orEmpty()) == true
     val initCal = remember(latestDay) {
         Calendar.getInstance().apply {
             if (latestDay != null && latestDay.length == 8) {
@@ -89,7 +97,7 @@ fun ExportDatePickerDialog(
                     }
                 }) { Text("‹", fontSize = 18.sp) }
                 Text(
-                    text = String.format(Locale.US, "%d年%d月", year, month + 1),
+                    text = String.format(Locale.US, ui("%d年%d月"), year, month + 1),
                     color = CodeColors.Text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
@@ -107,10 +115,10 @@ fun ExportDatePickerDialog(
             }
         },
         text = {
-            Column(Modifier.animateContentSize(tween(PANEL_MS))) {
+            Column(Modifier.verticalScroll(rememberScrollState()).animateContentSize(tween(PANEL_MS))) {
                 // 星期表头
                 Row(Modifier.fillMaxWidth()) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
+                    listOf(ui("一"), ui("二"), ui("三"), ui("四"), ui("五"), ui("六"), ui("日")).forEach { w ->
                         Text(
                             text = w,
                             color = CodeColors.TextDim,
@@ -135,7 +143,11 @@ fun ExportDatePickerDialog(
                                     continue
                                 }
                                 val dayKey = String.format(Locale.US, "%04d%02d%02d", year, month + 1, day)
-                                val enabled = dayKey in availableDays
+                                val hasData = availableDays?.contains(dayKey) == true
+                                val enabled = !availableDays.isNullOrEmpty() && dayKey <= today
+                                val status = ui(if (hasData) "有数据" else "无数据")
+                                val endpoint = dayKey == range?.first || dayKey == range?.last
+                                val inside = range?.let { dayKey in it.first..it.last } == true
                                 Box(
                                     Modifier
                                         .weight(1f)
@@ -143,21 +155,27 @@ fun ExportDatePickerDialog(
                                         .padding(2.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (enabled) CodeColors.Accent.copy(alpha = 0.22f)
-                                            else Color.Transparent,
+                                            when {
+                                                endpoint -> CodeColors.PowerLine.copy(alpha = .13f)
+                                                inside -> CodeColors.PowerLine.copy(alpha = .08f)
+                                                else -> Color.Transparent
+                                            },
                                         )
-                                        .clickable(enabled = enabled) { onPick(dayKey) },
+                                        .then(if (endpoint) Modifier.border(1.dp, CodeColors.PowerLine, CircleShape) else Modifier)
+                                        .semantics { if (availableDays != null) stateDescription = status }
+                                        .clickable(enabled = enabled) { range = range?.pick(dayKey) ?: ExportDays(dayKey) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = day.toString(),
                                         color = when {
-                                            enabled -> CodeColors.Text
-                                            else -> CodeColors.LineNumber.copy(alpha = 0.45f)
+                                            hasData -> CodeColors.PowerLine
+                                            dayKey > today -> CodeColors.LineNumber.copy(alpha = .5f)
+                                            else -> CodeColors.TextDim
                                         },
                                         fontSize = 12.sp,
                                         fontFamily = FontFamily.Monospace,
-                                        fontWeight = if (enabled) FontWeight.Medium else FontWeight.Normal,
+                                        fontWeight = if (hasData) FontWeight.Bold else FontWeight.Normal,
                                     )
                                 }
                             }
@@ -165,19 +183,29 @@ fun ExportDatePickerDialog(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (availableDays.isEmpty()) {
-                        "还没有任何记录"
-                    } else {
-                        "只能选择有数据的日期（高亮），共 ${availableDays.size} 天"
-                    },
-                    color = CodeColors.Comment,
-                    fontSize = 10.sp,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(ui("有数据"), color = CodeColors.PowerLine, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(ui("无数据"), Modifier.padding(start = 14.dp), color = CodeColors.TextDim, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(when {
+                    availableDays == null -> ui("正在读取…")
+                    availableDays.isEmpty() -> ui("还没有任何记录")
+                    range == null -> ui("点一天导出当天，再点另一天选取日期范围")
+                    range?.end == null -> range?.label().orEmpty() + ui(" · 可再选一天")
+                    else -> range?.label().orEmpty()
+                }, color = CodeColors.Text, fontSize = 12.sp, lineHeight = 17.sp)
+                if (!availableDays.isNullOrEmpty()) {
+                    Text(if (range != null && !canExport) ui("所选日期没有记录") else ui("导出时自动跳过无数据的时段"),
+                        color = CodeColors.TextDim, fontSize = 12.sp, lineHeight = 17.sp)
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = canExport, onClick = { range?.let(onRange) }) { Text(ui("导出")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(ui("取消")) }
         },
     )
 }

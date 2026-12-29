@@ -11,15 +11,18 @@ internal fun signalOverlayUnit(unit: String, recording: Boolean, failure: String
     if (recording && failure == null) unit else "$unit ${signalRecordingLabel(recording, failure)}".trimStart()
 
 internal fun signalRecordingLabel(recording: Boolean, failure: String?) = when {
-    !recording -> "预览"
-    failure != null -> "重试"
-    else -> "记录"
+    !recording -> ui("预览")
+    failure != null -> ui("重试")
+    else -> ui("记录")
 }
 
 internal data class SignalReading(
     val source: String, val number: String, val unit: String, val bars: Int,
     val measuredAtMs: Long? = null, val health: CellHealth? = null,
 )
+
+internal fun SignalReading.notificationText(recording: Boolean, failure: String?): String =
+    "$source $number${signalOverlayUnit(unit, recording, failure)}"
 
 internal const val CELL_STALE_MS = 6000L
 internal const val SIGNAL_TIMEOUT_MS = 10000L
@@ -58,7 +61,7 @@ internal fun primarySignalMetric(tab: Int, values: Map<String, Double>): String?
 
 internal fun signalReading(frame: SignalFrame?, tab: Int): SignalReading {
     val radio = frame?.radios?.getOrNull(tab)
-    val source = radio?.name ?: listOf("卡1", "卡2", "Wi-Fi", "定位")[tab]
+    val source = ui(radio?.name ?: listOf("卡1", "卡2", "Wi-Fi", "定位")[tab])
     val values = radio?.values.orEmpty()
     if (tab == 3) {
         val meters = values["精度 m"]
@@ -79,8 +82,26 @@ internal fun signalReading(frame: SignalFrame?, tab: Int): SignalReading {
     return SignalReading(source, dbm?.toString() ?: "—", "dBm", bars, radio?.measuredAtMs)
 }
 
+internal fun Context.signalOverlayReading(frame: SignalFrame?): SignalReading {
+    val tab = signalTabIndex()
+    val choice = headlinePreferences().getString(signalHeadlineKey(tab), "").orEmpty()
+    return selectedSignalReading(frame, tab, choice, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+}
+
+internal fun selectedSignalReading(
+    frame: SignalFrame?, tab: Int, choice: String, now: Long, elapsed: Long,
+): SignalReading {
+    val base = liveReading(frame, tab, now, elapsed)
+    if (choice.isEmpty()) return base
+    val values = frame?.radios?.getOrNull(tab)?.values.orEmpty()
+    val reading = SignalReadout(tab, emptyList(), values, false).reading(choice)
+    val stale = frame == null || now - frame.time !in 0..SIGNAL_TIMEOUT_MS ||
+        base.health == CellHealth.EXPIRED || base.health == CellHealth.STOPPED
+    return base.copy(number = if (stale) "—" else reading.text, unit = reading.unit)
+}
+
 internal fun Context.currentSignalReading(): SignalReading {
-    val tab = getSharedPreferences("signal_chart", 0).getInt("tab", 0).coerceIn(0, 3)
+    val tab = signalTabIndex()
     return liveReading(SignalService.latest.value, tab, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
 }
 

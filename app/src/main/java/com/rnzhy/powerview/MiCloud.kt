@@ -37,6 +37,8 @@ data class MiDevice(
     val token: String,
     val localIp: String,
     val online: Boolean,
+    // null 表示尚未取得房间信息，空字符串表示设备没有分配房间。
+    val room: String? = null,
 )
 
 /**
@@ -240,6 +242,25 @@ object MiAccount {
         }
     }
 
+    /** 房间列表独立于设备属性。失败时仍可刷新设备，并保留上次成功读取的房间。 */
+    suspend fun deviceRooms(): Map<String, String>? = withContext(Dispatchers.IO) {
+        val access = validAccessToken() ?: return@withContext null
+        val body = JSONObject().put("limit", 150).put("fetch_share", true)
+            .put("fetch_share_dev", true).put("plat_form", 0).put("app_ver", 9)
+        try {
+            val first = apiPost("/app/v2/homeroom/gethome", body, access)?.optJSONObject("result")
+                ?: return@withContext null
+            readDeviceRooms(first) { cursor ->
+                val page = JSONObject().put("limit", 150).put("start_id", cursor)
+                apiPost("/app/v2/homeroom/get_dev_room_page", page, access)?.optJSONObject("result")
+            }
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: org.json.JSONException) {
+            null
+        }
+    }
+
     /** 拉全部设备（自动翻页）。返回 null = 登录失效或网络失败；空表 = 账号无设备。 */
     suspend fun deviceList(): List<MiDevice>? = withContext(Dispatchers.IO) {
         val access = validAccessToken() ?: return@withContext null
@@ -321,4 +342,44 @@ object MiAccount {
             val item = result.optJSONObject(0) ?: return@withContext false
             item.optInt("code", -1) == 0
         }
+}
+
+// 续页可能只有房间 ID 和设备列表。房间 ID 只在对应家庭内唯一。
+internal fun readDeviceRooms(first: JSONObject, next: (String) -> JSONObject?): Map<String, String>? {
+    val names = mutableMapOf<Pair<String, String>, String>()
+    val result = mutableMapOf<String, String>()
+    fun collect(homes: JSONArray) {
+        for (i in 0 until homes.length()) {
+            val home = homes.optJSONObject(i) ?: continue
+            val rooms = home.optJSONArray("roomlist") ?: continue
+            for (j in 0 until rooms.length()) {
+                val room = rooms.optJSONObject(j) ?: continue
+                if (home.isNull("id") || room.isNull("id")) continue
+                val key = home.optString("id") to room.optString("id")
+                if (!room.isNull("name")) {
+                    val name = room.optString("name").trim()
+                    if (name.isNotEmpty()) names[key] = name
+                }
+                val label = names[key] ?: continue
+                val ids = room.optJSONArray("dids") ?: continue
+                for (k in 0 until ids.length()) {
+                    if (!ids.isNull(k)) result[ids.optString(k)] = label
+                }
+            }
+        }
+    }
+    val own = first.optJSONArray("homelist")
+    val shared = first.optJSONArray("share_home_list")
+    if (own == null && shared == null) return null
+    shared?.let(::collect)
+    own?.let(::collect)
+    val cursors = mutableSetOf<String>()
+    var page = first
+    while (page.optBoolean("has_more")) {
+        val cursor = page.optString("max_id")
+        if (page.isNull("max_id") || cursor.isBlank() || !cursors.add(cursor)) return null
+        page = next(cursor) ?: return null
+        collect(page.optJSONArray("info") ?: return null)
+    }
+    return result
 }

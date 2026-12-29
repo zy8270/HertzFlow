@@ -40,7 +40,7 @@ class OverlayTileService : TileService() {
             // 没授权时开启不会有任何效果，直接提示去授权，别让用户以为按钮坏了
             Toast.makeText(
                 this,
-                "未授予「显示在其他应用上层」权限，请先在本应用设置里授权",
+                ui("未授予「显示在其他应用上层」权限，请先在本应用设置里授权"),
                 Toast.LENGTH_LONG,
             ).show()
             updateTile()
@@ -56,10 +56,10 @@ class OverlayTileService : TileService() {
         val tile: Tile = qsTile ?: return
         val on = Prefs.settings.value.overlayEnabled
         tile.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = getString(R.string.overlay_tile)
+        tile.label = AppLanguage.wrap(this).getString(R.string.overlay_tile)
         // 状态描述：部分 ROM 会在磁贴下方显示
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (on) "已开启" else "已关闭"
+            tile.subtitle = if (on) ui("已开启") else ui("已关闭")
         }
         tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_overlay)
         tile.updateTile()

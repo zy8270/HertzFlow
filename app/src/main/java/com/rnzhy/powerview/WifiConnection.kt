@@ -27,7 +27,7 @@ import javax.net.ssl.HttpsURLConnection
 // 本机地址、DNS 及公网查询结果只在前台显示，不随信号采样写入日志。
 internal data class WifiConnection(
     val connected: Boolean = false,
-    val state: String = "未连接 Wi-Fi",
+    val state: String = ui("未连接 Wi-Fi"),
     val radio: Radio? = null,
     val mac: String? = null,
     val ipv4: String? = null,
@@ -54,14 +54,14 @@ internal fun wifiProtocol(standard: Int, mhz: Int): String? = when (standard) {
 }
 
 internal fun wifiSecurity(type: Int): String? = when (type) {
-    WifiInfo.SECURITY_TYPE_OPEN -> "开放"
+    WifiInfo.SECURITY_TYPE_OPEN -> ui("开放")
     WifiInfo.SECURITY_TYPE_WEP -> "WEP"
     WifiInfo.SECURITY_TYPE_PSK -> "WPA/WPA2-PSK"
     WifiInfo.SECURITY_TYPE_SAE -> "WPA3-SAE"
     WifiInfo.SECURITY_TYPE_OWE -> "OWE"
-    WifiInfo.SECURITY_TYPE_EAP -> "企业 EAP"
-    WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE -> "WPA3 企业"
-    WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "WPA3 企业 192 位"
+    WifiInfo.SECURITY_TYPE_EAP -> ui("企业 EAP")
+    WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE -> ui("WPA3 企业")
+    WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> ui("WPA3 企业 192 位")
     WifiInfo.SECURITY_TYPE_WAPI_PSK -> "WAPI-PSK"
     WifiInfo.SECURITY_TYPE_WAPI_CERT -> "WAPI-CERT"
     WifiInfo.SECURITY_TYPE_PASSPOINT_R1_R2 -> "Passpoint R1/R2"
@@ -71,7 +71,7 @@ internal fun wifiSecurity(type: Int): String? = when (type) {
 
 private fun Context.readWifiConnection(): WifiConnection {
     val wifi = getSystemService(WifiManager::class.java)
-    if (wifi?.isWifiEnabled != true) return WifiConnection(state = "Wi-Fi 已关闭")
+    if (wifi?.isWifiEnabled != true) return WifiConnection(state = ui("Wi-Fi 已关闭"))
     val cm = getSystemService(ConnectivityManager::class.java) ?: return WifiConnection()
     val info = runCatching { wifi.connectionInfo }.getOrNull()
     val active = cm.activeNetwork
@@ -84,9 +84,9 @@ private fun Context.readWifiConnection(): WifiConnection {
     val addresses = link?.linkAddresses.orEmpty()
     val routes = link?.routes.orEmpty().filter { it.isDefaultRoute }.mapNotNull { it.gateway }
     val state = when {
-        caps?.hasCapability(NET_CAPABILITY_CAPTIVE_PORTAL) == true -> "需网页登录"
-        caps?.hasCapability(NET_CAPABILITY_VALIDATED) == true -> "互联网已验证"
-        else -> "互联网未验证"
+        caps?.hasCapability(NET_CAPABILITY_CAPTIVE_PORTAL) == true -> ui("需网页登录")
+        caps?.hasCapability(NET_CAPABILITY_VALIDATED) == true -> ui("互联网已验证")
+        else -> ui("互联网未验证")
     }
     val mac = info?.bssid?.takeUnless { it == "02:00:00:00:00:00" }
     return WifiConnection(
@@ -98,7 +98,7 @@ private fun Context.readWifiConnection(): WifiConnection {
         gateway = routes.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress,
         gateway6 = routes.filterIsInstance<Inet6Address>().firstOrNull()?.hostAddress?.substringBefore('%'),
         dns = link?.dnsServers?.mapNotNull { it.hostAddress?.substringBefore('%') }?.joinToString("  ·  ")?.ifEmpty { null },
-        privateDns = if (SDK_INT >= 28 && link?.isPrivateDnsActive == true) link.privateDnsServerName ?: "已启用" else null,
+        privateDns = if (SDK_INT >= 28 && link?.isPrivateDnsActive == true) link.privateDnsServerName ?: ui("已启用") else null,
         dhcp = if (SDK_INT >= 30) link?.dhcpServerAddress?.hostAddress else null,
         iface = link?.interfaceName?.let { if (link.mtu > 0) "$it  ·  MTU ${link.mtu}" else it },
         protocol = if (SDK_INT >= 30 && info != null) wifiProtocol(info.wifiStandard, info.frequency) else null,
@@ -116,7 +116,7 @@ internal fun rememberWifiConnection(): WifiConnection? {
             while (isActive) {
                 connection = withContext(Dispatchers.IO) {
                     try { ctx.readWifiConnection() } catch (_: RuntimeException) {
-                        WifiConnection(state = "无法读取连接状态")
+                        WifiConnection(state = ui("无法读取连接状态"))
                     }
                 }
                 delay(1000)

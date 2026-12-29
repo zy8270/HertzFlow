@@ -35,7 +35,7 @@ internal data class Hotspot(
         else -> WifiBand.SIX
     }
     val channel get() = wifiChannel(frequency)
-    val label get() = name.ifBlank { "隐藏网络" }
+    val label get() = name.ifBlank { ui("隐藏网络") }
     val bandwidth get() = when {
         secondCenter > 0 -> "80+80"
         width > 0 -> width.toString()
@@ -85,7 +85,7 @@ private fun ScanResult.hotspot(connectedMac: String?, prefixes: Map<String, Stri
         standard, mac.equals(connectedMac, true))
 }
 
-internal data class ScanView(val points: List<Hotspot> = emptyList(), val message: String = "正在读取附近热点…")
+internal data class ScanView(val points: List<Hotspot> = emptyList(), val message: String = ui("正在读取附近热点…"))
 
 private enum class ScanEvent { REQUEST, RESULTS, STATE }
 
@@ -94,7 +94,7 @@ internal fun Context.wifiScans() = flow {
     val app = applicationContext
     val manager = app.getSystemService(WifiManager::class.java)
     if (manager == null) {
-        emit(ScanView(message = "此设备不支持 Wi-Fi"))
+        emit(ScanView(message = ui("此设备不支持 Wi-Fi")))
         return@flow
     }
     val events = Channel<ScanEvent>(Channel.CONFLATED)
@@ -119,8 +119,8 @@ internal fun Context.wifiScans() = flow {
             currentCoroutineContext().ensureActive()
             val now = SystemClock.elapsedRealtime()
             val state = when {
-                !manager.isWifiEnabled -> ScanView(message = "请打开 Wi-Fi 以查看附近热点")
-                !app.allowed(ACCESS_FINE_LOCATION) || !app.locationOn() -> ScanView(message = "请允许精确位置权限并开启系统定位")
+                !manager.isWifiEnabled -> ScanView(message = ui("请打开 Wi-Fi 以查看附近热点"))
+                !app.allowed(ACCESS_FINE_LOCATION) || !app.locationOn() -> ScanView(message = ui("请允许精确位置权限并开启系统定位"))
                 else -> try {
                     val request = event != ScanEvent.RESULTS && now >= nextRequest
                     if (request) nextRequest = now + 35000
@@ -131,16 +131,16 @@ internal fun Context.wifiScans() = flow {
                     val points = results.mapNotNull { it.hotspot(connected, vendors) }
                     val timestamp = results.firstOrNull()?.timestamp?.div(1000L)
                     val message = when {
-                        points.isEmpty() && started -> "正在扫描附近热点…"
-                        points.isEmpty() -> "暂无扫描结果，请稍后重试"
-                        timestamp == null || timestamp <= 0L -> "系统缓存"
-                        else -> "最近扫描 " + (System.currentTimeMillis() - (now - timestamp).coerceAtLeast(0L)).signalTime()
+                        points.isEmpty() && started -> ui("正在扫描附近热点…")
+                        points.isEmpty() -> ui("暂无扫描结果，请稍后重试")
+                        timestamp == null || timestamp <= 0L -> ui("系统缓存")
+                        else -> ui("最近扫描 ") + (System.currentTimeMillis() - (now - timestamp).coerceAtLeast(0L)).signalTime()
                     }
                     ScanView(points, message)
                 } catch (_: SecurityException) {
-                    ScanView(message = "系统限制了扫描，请检查 Wi-Fi 与定位权限")
+                    ScanView(message = ui("系统限制了扫描，请检查 Wi-Fi 与定位权限"))
                 } catch (_: RuntimeException) {
-                    ScanView(message = "暂时无法读取热点，稍后自动重试")
+                    ScanView(message = ui("暂时无法读取热点，稍后自动重试"))
                 }
             }
             emit(state)

@@ -19,11 +19,18 @@ class WifiSpectrumTest {
         assertNull(wifiGenerationTag(null))
     }
 
+    @Test fun upgradedWifiLayoutPreservesManualOrderOnly() {
+        val page = PanelPage.WIFI
+        val old = "CONNECTION,CHART,SPECTRUM,HOTSPOTS"
+        assertEquals(SignalPanel.CHART, page.visible(page.decode("auto,$old"), true, false, null).first())
+        assertEquals(SignalPanel.CONNECTION, page.visible(page.decode("manual,$old"), true, false, null).first())
+    }
+
     @Test fun layoutFollowsLiveConnectionEvenWhileInspectingHistory() {
         fun signalPanels(wifi: Boolean, connected: Boolean, inspecting: Boolean) =
             (if (wifi) PanelPage.WIFI else PanelPage.SIM1).run { visible(decode(null), connected, inspecting, null) }
         assertEquals(listOf(SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS, SignalPanel.CHART), signalPanels(true, false, false))
-        assertEquals(listOf(SignalPanel.CONNECTION, SignalPanel.CHART, SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS),
+        assertEquals(listOf(SignalPanel.CHART, SignalPanel.CONNECTION, SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS),
             signalPanels(true, true, false))
         assertEquals(listOf(SignalPanel.SPECTRUM, SignalPanel.HOTSPOTS, SignalPanel.CHART, SignalPanel.CONNECTION),
             signalPanels(true, false, true))
@@ -32,7 +39,7 @@ class WifiSpectrumTest {
 
     @Test fun archivedFrequencyDoesNotReappearInChart() {
         val keys = signalKeys(2, setOf("频率 MHz", "RSSI dBm"))
-        assertEquals(listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", "下行 Mbps", "上行 Mbps"), keys)
+        assertEquals(listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", "下行 Mbps", "上行 Mbps", "网关延迟 ms", "公网延迟 ms", "网关丢包率 %", "公网丢包率 %"), keys)
         assertEquals(6, wifiChannel(2437))
     }
 

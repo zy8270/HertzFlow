@@ -5,144 +5,115 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/**
- * 按日期导出为 Excel（.xlsx），每台设备一个工作表。
- *
- * 不引入第三方库：xlsx 就是一个装着若干 XML 的 zip，这里按 OOXML 最小子集
- * 手写（sharedStrings 省略，全部用 inlineStr），文件小、无依赖、离线可用。
- *
- * 每个工作表的第一行是表头，之后每行一条采样记录。
- */
+/** 列表和设置共用的流式 Excel 导出器，空表不写入文件。 */
 object XlsxExporter {
-
-    data class Result(val sheets: Int, val rows: Int, val fileName: String, val message: String)
-
-    /** 一个工作表：名称 + 表头 + 数据行。 */
-    private class Sheet(
-        val name: String,
-        val header: List<String>,
-        val rows: List<List<String>>,
-    )
-
-    private val HEADER = listOf(
-        "时间", "功率(W)", "电压(V)", "电流(A)", "温度(°C)", "电量(%)", "状态",
-    )
-
-    /**
-     * 导出某一天的全部设备数据。
-     *
-     * @param dayKey yyyyMMdd
-     * @param plugDevices did → 显示名，用于插座工作表命名与取数
-     */
-    suspend fun exportDay(
-        context: Context,
-        dayKey: String,
-        scale: DisplayScale,
-        plugDevices: Map<String, String>,
-    ): Result = withContext(Dispatchers.IO) {
-        val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val sheets = ArrayList<Sheet>()
-
-        // 电池
-        val battery = PowerRecorder.daySamples(dayKey)
-        if (battery.isNotEmpty()) {
-            sheets += Sheet(
-                name = "本机电池",
-                header = HEADER,
-                rows = battery.map { s ->
-                    listOf(
-                        timeFmt.format(Date(s.timestamp)),
-                        fmt(s.powerW(scale), 3),
-                        if (s.rawVoltageMv == PowerSample.UNSUPPORTED) "" else fmt(s.voltageMv(scale) / 1000f, 3),
-                        if (s.currentUa == PowerSample.UNSUPPORTED) "" else fmt(s.absCurrentUa(scale) / 1_000_000f, 4),
-                        if (s.temperatureC.isNaN()) "" else fmt(s.temperatureC, 1),
-                        if (s.levelPercent < 0) "" else s.levelPercent.toString(),
-                        if (s.charging) "充电" else "放电",
-                    )
-                },
-            )
-        }
-
-        // 各插座
-        for ((did, name) in plugDevices) {
-            val samples = PlugManager.recorder(did).daySamples(dayKey)
-            if (samples.isEmpty()) continue
-            sheets += Sheet(
-                name = safeSheetName(name.ifEmpty { did }),
-                header = HEADER,
-                rows = samples.map { s ->
-                    listOf(
-                        timeFmt.format(Date(s.timestamp)),
-                        fmt(s.rawPowerW, 3),
-                        if (s.rawVoltageMv == PowerSample.UNSUPPORTED) "" else fmt(s.rawVoltageMv / 1000f, 3),
-                        if (s.currentUa == PowerSample.UNSUPPORTED) "" else fmt(s.currentUa / 1_000_000f, 4),
-                        if (s.temperatureC.isNaN()) "" else fmt(s.temperatureC, 1),
-                        "",
-                        if (s.charging) "通电" else "断电",
-                    )
-                },
-            )
-        }
-
-        if (sheets.isEmpty()) {
-            return@withContext Result(0, 0, "", "这一天没有数据")
-        }
-
-        val fileName = "HertzFlow_${dayKey}_data.xlsx"
-        val totalRows = sheets.sumOf { it.rows.size }
-        runCatching {
-            val bytes = buildXlsx(sheets)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                writeViaMediaStore(context, fileName, bytes)
-            } else {
-                writeViaLegacyFile(fileName, bytes)
+    // 列表导出按页读取，直接压缩写出，多日数据不在内存里拼成整张表。
+    internal fun writeTables(
+        output: OutputStream, tables: List<ListTable>, window: ChartTimeline, maxDataRows: Int = 1_048_575,
+        checkActive: () -> Unit = {},
+    ): Long {
+        val sheets = mutableListOf<String>()
+        var count = 0L
+        ZipOutputStream(output.buffered()).use { zip ->
+            val writer = zip.bufferedWriter()
+            var number = 0
+            fun row(cells: List<String>, style: Int) {
+                number++
+                writer.write("<row r=\"" + number + "\">")
+                cells.forEachIndexed { col, text -> writer.write(cell(col, number, text, style)) }
+                writer.write("</row>")
             }
-            Result(
-                sheets = sheets.size,
-                rows = totalRows,
-                fileName = fileName,
-                message = "已导出 ${sheets.size} 个设备共 $totalRows 条记录",
-            )
-        }.getOrElse {
-            Result(-1, 0, fileName, "导出失败：${it.message ?: "未知错误"}")
-        }
-    }
-
-    private fun fmt(v: Float, digits: Int) = String.format(Locale.US, "%.${digits}f", v)
-
-    /** Excel 工作表名限制：≤31 字符，不能含 : \ / ? * [ ]。 */
-    private fun safeSheetName(name: String): String {
-        val cleaned = name.replace(Regex("""[:\\/?*\[\]]"""), "_").trim()
-        val base = cleaned.ifEmpty { "设备" }
-        // 工作表名不能重复，重复时调用方已按 did 区分；这里只截断
-        return base.take(31)
-    }
-
-    // ---------------------------------------------------------------- xlsx 生成
-
-    private fun buildXlsx(sheets: List<Sheet>): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        ZipOutputStream(out).use { zip ->
-            zip.putText("[Content_Types].xml", contentTypes(sheets.size))
-            zip.putText("_rels/.rels", rootRels())
-            zip.putText("xl/workbook.xml", workbook(sheets))
-            zip.putText("xl/_rels/workbook.xml.rels", workbookRels(sheets.size))
-            zip.putText("xl/styles.xml", styles())
-            sheets.forEachIndexed { index, sheet ->
-                zip.putText("xl/worksheets/sheet${index + 1}.xml", sheetXml(sheet))
+            fun finishSheet() {
+                writer.write("</sheetData></worksheet>")
+                writer.flush()
+                zip.closeEntry()
+            }
+            for (table in tables) {
+                number = 0
+                table.rows(window) { cells ->
+                    if (count % 128 == 0L) checkActive()
+                    if (number == 0 || number > maxDataRows) {
+                        if (number > 0) finishSheet()
+                        sheets += uniqueSheetName(table.name, sheets)
+                        zip.putNextEntry(ZipEntry("xl/worksheets/sheet" + sheets.size + ".xml"))
+                        writer.write("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+                        number = 0
+                        row(table.header, 1)
+                    }
+                    row(cells, 0)
+                    count++
+                }
+                if (number > 0) finishSheet()
+            }
+            if (count > 0) {
+                zip.putText("[Content_Types].xml", contentTypes(sheets.size))
+                zip.putText("_rels/.rels", rootRels())
+                zip.putText("xl/workbook.xml", workbook(sheets))
+                zip.putText("xl/_rels/workbook.xml.rels", workbookRels(sheets.size))
+                zip.putText("xl/styles.xml", styles())
             }
         }
-        return out.toByteArray()
+        return count
+    }
+
+    internal fun saveTables(
+        context: Context, tables: List<ListTable>, days: ExportDays, checkActive: () -> Unit,
+    ): String? {
+        val safeName = tables.singleOrNull()?.name.orEmpty().filter { it.isLetterOrDigit() || it == '-' }.take(36).ifEmpty { "data" }
+        val range = days.first + if (days.first == days.last) "" else "-" + days.last
+        val name = "HertzFlow_" + safeName + "_" + range + "_" + System.currentTimeMillis().signalTime("HHmmssSSS") + ".xlsx"
+        val window = days.window()
+        var saved = false
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = context.contentResolver
+            val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, MIME_XLSX)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }))
+            try {
+                val rows = requireNotNull(resolver.openOutputStream(uri)).use {
+                    writeTables(it, tables, window, checkActive = checkActive)
+                }
+                if (rows == 0L) return null
+                checkActive()
+                check(resolver.update(uri, ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }, null, null) > 0)
+                saved = true
+            } finally {
+                if (!saved) resolver.delete(uri, null, null)
+            }
+        } else {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            dir.mkdirs()
+            val file = File(dir, name)
+            check(file.createNewFile())
+            try {
+                if (writeTables(file.outputStream(), tables, window, checkActive = checkActive) == 0L) return null
+                saved = true
+            } finally {
+                if (!saved) file.delete()
+            }
+        }
+        return name
+    }
+
+    private fun uniqueSheetName(name: String, used: List<String>): String {
+        val base = name.replace(Regex("""[:\\\\/?*\[\]]"""), "_").trim().trim('\'').ifBlank { ui("设备") }
+        var suffix = ""
+        var index = 2
+        while (true) {
+            val candidate = base.take(31 - suffix.length).trimEnd('\'') + suffix
+            if (used.none { it.equals(candidate, ignoreCase = true) }) return candidate
+            suffix = " " + index++
+        }
     }
 
     private fun ZipOutputStream.putText(path: String, content: String) {
@@ -170,13 +141,13 @@ object XlsxExporter {
             """<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>""" +
             """</Relationships>"""
 
-    private fun workbook(sheets: List<Sheet>): String = buildString {
+    private fun workbook(sheets: List<String>): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" """)
         append("""xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">""")
         append("<sheets>")
         sheets.forEachIndexed { i, sheet ->
-            append("""<sheet name="${xmlEscape(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>""")
+            append("""<sheet name="${xmlEscape(sheet)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>""")
         }
         append("</sheets></workbook>")
     }
@@ -204,32 +175,11 @@ object XlsxExporter {
             """<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>""" +
             """</styleSheet>"""
 
-    private fun sheetXml(sheet: Sheet): String = buildString {
-        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-        append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
-        append("<sheetData>")
-        // 表头（加粗）
-        append("<row r=\"1\">")
-        sheet.header.forEachIndexed { col, text ->
-            append(cell(col, 1, text, style = 1))
-        }
-        append("</row>")
-        // 数据行
-        sheet.rows.forEachIndexed { rowIndex, row ->
-            val r = rowIndex + 2
-            append("<row r=\"$r\">")
-            row.forEachIndexed { col, text ->
-                if (text.isNotEmpty()) append(cell(col, r, text, style = 0))
-            }
-            append("</row>")
-        }
-        append("</sheetData></worksheet>")
-    }
-
     /** 单个单元格：数字型直接写 <v>，其它用 inlineStr。 */
     private fun cell(col: Int, row: Int, text: String, style: Int): String {
         val ref = columnName(col) + row
-        val isNumber = text.isNotEmpty() && text.all { it.isDigit() || it == '.' || it == '-' }
+        val isNumber = text.firstOrNull()?.let { it.isDigit() || it == '-' } == true &&
+            text.toDoubleOrNull()?.isFinite() == true
         return if (isNumber) {
             """<c r="$ref" s="$style"><v>$text</v></c>"""
         } else {
@@ -248,7 +198,7 @@ object XlsxExporter {
         return sb.toString()
     }
 
-    private fun xmlEscape(s: String): String = s
+    private fun xmlEscape(s: String): String = s.filter { it >= ' ' || it == '\n' || it == '\t' }
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
@@ -258,24 +208,4 @@ object XlsxExporter {
 
     private const val MIME_XLSX =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    private fun writeViaMediaStore(context: Context, fileName: String, bytes: ByteArray) {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, MIME_XLSX)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-        }
-        val uri = context.contentResolver
-            .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("无法在下载文件夹创建文件")
-        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            ?: throw IllegalStateException("无法写入文件")
-    }
-
-    private fun writeViaLegacyFile(fileName: String, bytes: ByteArray) {
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (!dir.exists()) dir.mkdirs()
-        FileOutputStream(File(dir, fileName)).use { it.write(bytes) }
-    }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -151,14 +152,17 @@ fun RightSideDrawer(
  * 标题右侧可带一个小标签 [titleTag]：插座源用来显示采样通道
  * （LAN / 云端 / 离线），按通道配色。
  *
- * **顶栏不再有记录开关**（v2.3.1）：记录开关下沉到「设备：xx ▾」面板里，
+ * **顶栏不再有记录开关**（v2.3.1）：记录开关下沉到「面板」面板里，
  * 每台设备一行、各自右对齐，可以单独开关；全部关掉时保活会临时屏蔽。
  */
 @Composable
 fun PowerTopBar(
     title: String,
+    onExitClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onAccountClick: () -> Unit,
+    viewMode: ViewMode,
+    onViewModeChange: (ViewMode) -> Unit,
     accountActive: Boolean,
     modifier: Modifier = Modifier,
     titleTag: String? = null,
@@ -173,7 +177,7 @@ fun PowerTopBar(
             .padding(horizontal = 8.dp),
     ) {
         Row(
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 44.dp).enterPanel(title),
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 84.dp).enterPanel(title),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -209,12 +213,46 @@ fun PowerTopBar(
         ) {
             Icon(
                 imageVector = Icons.Filled.Person,
-                contentDescription = "小米账号",
+                contentDescription = ui("小米账号"),
                 tint = motionColor(if (accountActive) CodeColors.Charging else CodeColors.Text),
                 modifier = Modifier.size(22.dp),
             )
         }
-        // 记录开关已下沉到「设备：xx ▾」面板（v2.3.1），顶栏只留齿轮
+        val showList = viewMode == ViewMode.CHART
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 44.dp)
+                .size(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                    onViewModeChange(if (showList) ViewMode.LIST else ViewMode.CHART)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(if (showList) R.drawable.ic_view_list else R.drawable.ic_view_chart),
+                contentDescription = if (showList) ui("切换到列表") else ui("切换到曲线"),
+                tint = CodeColors.Text,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 44.dp)
+                .size(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .clickable(onClick = onExitClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_power_off),
+                contentDescription = ui("关闭赫兹律动"),
+                tint = androidx.compose.ui.graphics.Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
         Box(
             Modifier
                 .align(Alignment.CenterEnd)
@@ -227,7 +265,7 @@ fun PowerTopBar(
         ) {
             Icon(
                 imageVector = Icons.Filled.Settings,
-                contentDescription = "设置",
+                contentDescription = ui("设置"),
                 tint = CodeColors.Text,
                 modifier = Modifier.size(22.dp),
             )

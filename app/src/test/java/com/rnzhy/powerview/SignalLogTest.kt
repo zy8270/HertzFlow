@@ -5,6 +5,21 @@ import org.junit.Test
 import java.io.File
 
 class SignalLogTest {
+    @Test fun notificationTitleFollowsDisplayedSource() {
+        assertEquals("功率记录中", notificationTitle(false, true, true))
+        assertEquals("功率记录中", notificationTitle(false, false, false))
+        assertEquals("信号记录中", notificationTitle(true, true, false))
+        assertEquals("信号记录中（含定位）", notificationTitle(true, true, true))
+        assertEquals("信号预览", notificationTitle(true, false, false))
+    }
+
+    @Test fun notificationShowsReadingWithoutRepeatingRecordingTitle() {
+        val reading = SignalReading("卡1", "-88", "dBm", 4)
+        assertEquals("卡1 -88dBm", reading.notificationText(true, null))
+        assertEquals("卡1 -88dBm 预览", reading.notificationText(false, null))
+        assertEquals("卡1 -88dBm 重试", reading.notificationText(true, "IO"))
+    }
+
     @Test fun signalBubbleAlwaysAboveFingerEvenOutsideWindow() {
         for (finger in -50..300) for (height in listOf(30, 100, 250)) {
             assertEquals(finger - 32, signalBubbleTop(finger, height, 32) + height)

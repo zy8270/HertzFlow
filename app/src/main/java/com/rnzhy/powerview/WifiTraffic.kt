@@ -37,17 +37,19 @@ internal class SampleClock {
     }
 }
 
-internal fun isThroughput(key: String) = key == WIFI_DOWN || key == WIFI_UP
+internal fun isWifiTimedMetric(key: String) = key == WIFI_DOWN || key == WIFI_UP || key == WIFI_PING || key == PUBLIC_PING ||
+    key == WIFI_LOSS || key == PUBLIC_LOSS
 
 // 保留旧记录的四个固定槽位。单独的测速点不重复写入 SIM、RSSI 或定位值。
 internal val SignalFrame.trafficOnly get() = radios.size == 4 && radios[0].name.isEmpty() &&
-    radios[1].name.isEmpty() && radios[3].name.isEmpty() && radios[2].name == "Wi-Fi"
+    radios[1].name.isEmpty() && radios[3].name.isEmpty() && radios[2].name == "Wi-Fi" &&
+    radios[2].values.isNotEmpty() && radios[2].values.keys.all(::isWifiTimedMetric)
 
 internal fun SignalFrame.signalOnly(): SignalFrame {
     val wifi = radios[2]
-    if (wifi.values.keys.none(::isThroughput)) return this
+    if (wifi.values.keys.none(::isWifiTimedMetric)) return this
     return copy(radios = radios.toMutableList().apply {
-        this[2] = wifi.copy(values = wifi.values.filterKeys { !isThroughput(it) })
+        this[2] = wifi.copy(values = wifi.values.filterKeys { !isWifiTimedMetric(it) })
     })
 }
 
@@ -56,7 +58,7 @@ internal fun SignalFrame.canJoinTraffic(next: SignalFrame, maxGap: Long): Boolea
         radios[2].status == next.radios[2].status && radios[2].details == next.radios[2].details
 
 internal fun Radio.trafficPoint(time: Long, network: String): SignalFrame? {
-    val rates = values.filterKeys(::isThroughput)
+    val rates = values.filterKeys(::isWifiTimedMetric)
     if (rates.isEmpty()) return null
     val blank = Radio("", "")
     return SignalFrame(time, network, listOf(blank, blank, copy(values = rates), blank))

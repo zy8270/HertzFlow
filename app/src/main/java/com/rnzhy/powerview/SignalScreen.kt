@@ -48,60 +48,73 @@ import kotlin.math.abs
 internal data class SignalReadout(
     val tab: Int, val keys: List<String>, val values: Map<String, Double>, val historical: Boolean,
 ) {
-    val title get() = PanelPage.entries.first { it.tab == tab }.title + if (historical) " · 历史" else ""
+    val title get() = PanelPage.entries.first { it.tab == tab }.title + if (historical) ui(" · 历史") else ""
 
     fun reading(id: String): HeadlineValue {
         val metric = id.ifEmpty { primarySignalMetric(tab, values).orEmpty() }
         val text = values[metric]?.takeIf { it.isFinite() }?.metricText(metric) ?: "—"
-        return HeadlineValue(text, metric.substringAfterLast(" ", ""), metric)
+        return HeadlineValue(text, metric.substringAfterLast(" ", ""), ui(metric))
     }
 
     @Composable
     fun Show(onTap: () -> Unit, fullscreen: Boolean, content: @Composable (HeadlineValue, Modifier) -> Unit) {
-        val options = linkedMapOf("" to "自动选择") + keys.associateWith { it }
-        Headline("signal_$tab", options, "", onTap, ::reading, fullscreen, content)
+        val options = linkedMapOf("" to ui("自动选择")) + keys.associateWith { ui(it) }
+        Headline(signalHeadlineKey(tab), options, "", onTap, ::reading, fullscreen, content)
     }
+}
+
+internal fun signalSessionStatus(start: Long?, last: Long?, error: String?, rate: SampleRate): String {
+    if (start == null) return if (inEnglish) "Preview · " + rate.label else "实时预览 · " + rate.label + "采样"
+    if (error != null) return ui("信号记录中断 · 正在重试")
+    val elapsed = ((last ?: start) - start).coerceAtLeast(0L) / 1000L
+    return ui("● 已记录 ") + String.format(Locale.US, "%02d:%02d:%02d",
+        elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
 }
 
 @Composable
 internal fun ColumnScope.SignalHome(
-    sourceRow: @Composable () -> Unit, settings: AppSettings, interactive: Boolean, gps: Boolean,
+    sourceRow: @Composable () -> Unit, settings: AppSettings, tab: Int, interactive: Boolean, gps: Boolean,
     onGpsChange: (Boolean) -> Unit, onToggleRecording: () -> Unit,
     onEnterAod: (State<SignalReadout>) -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val recording by SignalService.recording.collectAsState()
-    val live by SignalService.recent.collectAsState()
-    val error by SignalService.failure.collectAsState()
-    val prefs = remember { ctx.getSharedPreferences("signal_chart", 0) }
-    var tab by rememberSaveable { mutableIntStateOf(prefs.getInt("tab", 0)) }
-    var preview by remember(recording) { mutableStateOf(emptyList<SignalFrame>()) }
+    val running by SignalService.recording.collectAsState()
+    val starts by SignalService.starts.collectAsState()
+    val startedAt = starts[tab]
+    val recording = startedAt != null
+    val live by key(tab) { SignalService.recent[tab].collectAsState() }
+    val readError by SignalService.failure.collectAsState()
+    val writeError by key(tab) { SignalService.writeErrors[tab].collectAsState() }
+    val error = writeError ?: readError
+    var preview by remember(tab, recording) { mutableStateOf(emptyList<SignalFrame>()) }
     var revision by remember { mutableIntStateOf(0) }
-    var files by remember { mutableStateOf<List<File>>(emptyList()) }
-    var managed by remember { mutableStateOf<File?>(null) }
-    var remove by remember { mutableStateOf(false) }
+    var files by remember(tab) { mutableStateOf<List<File>>(emptyList()) }
+    var managed by remember(tab) { mutableStateOf<File?>(null) }
+    var remove by remember(tab) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val active = if (recording) SignalService.activeFile else null
-    LaunchedEffect(active, revision) {
-        files = withContext(Dispatchers.IO) { ctx.signalDir().signalFiles(active) }
+    val active = startedAt?.let { "$it.jsonl" }
+    LaunchedEffect(tab, active, revision) {
+        files = withContext(Dispatchers.IO) { ctx.signalDir().panelFiles(tab, active) }
     }
     val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         revision++
+        SimPanels.refresh(ctx)
         SignalService.resumeIfEnabled(ctx, gps)
     }
     val export = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
         val file = managed
         if (uri != null && file != null) scope.launch {
             val result = runCatching { withContext(Dispatchers.IO) { ctx.exportSignals(file, uri) } }
-            Toast.makeText(ctx, if (result.isSuccess) "已导出 CSV" else "导出失败", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (result.isSuccess) ui("已导出 CSV") else ui("导出失败"), Toast.LENGTH_SHORT).show()
         }
     }
-    LaunchedEffect(recording, gps, revision) {
+    LaunchedEffect(tab, running, recording, gps, revision) {
         if (!recording) {
             (ctx as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                ctx.signalFrames(gps).collect {
-                    preview = preview.withSample(it)
+                val frames = if (running) SignalService.stream else ctx.signalFrames(gps)
+                frames.collect { frame ->
+                    frame.forPanel(tab)?.let { preview = preview.withSample(it) }
                 }
             }
         }
@@ -129,78 +142,57 @@ internal fun ColumnScope.SignalHome(
     LaunchedEffect(tab) {
         if (tab == 3) SignalService.measureSpeed.value = true
     }
-    val status = when {
-        recording && error != null -> "信号记录中断 · 正在重试"
-        recording -> {
-            val elapsed = ((live.lastOrNull()?.time ?: SignalService.startedAt) - SignalService.startedAt)
-                .coerceAtLeast(0) / 1000
-            "● 已记录 " + String.format(Locale.US, "%02d:%02d:%02d", elapsed/3600, elapsed/60%60, elapsed%60)
-        }
-        else -> "实时预览 · ${settings.rates.signal.label}采样"
-    }
     val wifiPage = tab == 2 && !listMode
     val connection = if (wifiPage) rememberWifiConnection() else null
     val link = if (connection?.radio != null && radio != null &&
         connection.radio.status == radio.status && connection.radio.details == radio.details) {
-        val rates = radio.values.filterKeys { it == WIFI_DOWN || it == WIFI_UP }
+        val rates = radio.values.filterKeys(::isWifiTimedMetric)
         connection.copy(radio = connection.radio.copy(values = connection.radio.values + rates))
     } else connection
     val scan = if (wifiPage) rememberWifiScan(fine && enabled) else null
     val disconnected = wifiPage && link?.connected != true
-    RecordingStatusRow(status, recording, onToggleRecording, centerOnReadout = true)
     val values = (if (wifiPage) link?.radio else radio)?.values.orEmpty()
     val available = signalKeys(tab, keys.toSet() + archiveKeys + values.keys)
     val readout = SignalReadout(tab, available, values, false)
     val display = rememberUpdatedState(readout)
     readout.Show({ onEnterAod(display) }, fullscreen = false) { shown, gestures ->
-        Column(gestures.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            val status = if (disconnected) link?.state ?: "正在读取 Wi-Fi…"
-                else radio?.status ?: "正在读取"
-            if (!disconnected || shown.text != "—") {
-                Text(shown.text, color = C.PowerLine, fontSize = if (shown.text.length > 9) 34.sp else 44.sp,
-                    fontWeight = FontWeight.Light, maxLines = 1)
-            }
-            Text(listOf(shown.label, status).filter { it.isNotBlank() }.joinToString("  ·  "),
-                color = C.Text, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1)
-        }
+        val networkStatus = if (disconnected) link?.state ?: ui("正在读取 Wi-Fi…")
+            else radio?.displayStatus() ?: ui("正在读取")
+        HomeReadout(shown, networkStatus, gestures, showNumber = !disconnected || shown.text != "—")
     }
+    RecordingStatusRow(
+        status = signalSessionStatus(startedAt, live.lastOrNull()?.time, error, settings.rates.signal),
+        recording = recording,
+        onToggle = onToggleRecording,
+        centerOnReadout = true,
+    )
     Spacer(Modifier.height(8.dp))
     sourceRow()
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf("卡1", "卡2", "Wi-Fi", "定位").forEachIndexed { i, label ->
-            val active = tab == i
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(7.dp))
-                .background(if (active) C.Accent else C.PanelAlt)
-                .clickable { tab = i; prefs.edit().putInt("tab", i).apply() }
-                .padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                Text(label, color = if (active) Color.White else C.Text, fontSize = 13.sp)
-            }
-        }
-    }
+    Spacer(Modifier.height(10.dp))
     run {
         error?.let { Text(it, color = coral, fontSize = 13.sp) }
         if (!fine || !phone || !notify || !enabled) {
             Text(listOfNotNull(
-                if (!phone) "读取双卡需要电话权限" else null,
-                if (!fine || !enabled) "小区和记录需要精确位置及系统定位" else null,
-                if (!notify) "通知可用于停止记录" else null
+                if (!phone) ui("读取双卡需要电话权限") else null,
+                if (!fine || !enabled) ui("小区和记录需要精确位置及系统定位") else null,
+                if (!notify) ui("通知可用于停止记录") else null
             ).joinToString(" · "), color = C.Function, fontSize = 12.sp)
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+            Row(Modifier.excludePanelSwipe().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!phone || !fine || !notify) {
-                    SignalAction("授权") {
+                    SignalAction(ui("授权")) {
                         permissions.launch(buildList {
                             if (!phone) add(READ_PHONE_STATE)
                             if (!fine) { add(ACCESS_COARSE_LOCATION); add(ACCESS_FINE_LOCATION) }
                             if (!notify && Build.VERSION.SDK_INT >= 33) add(POST_NOTIFICATIONS)
                         }.toTypedArray())
                     }
-                    SignalAction("权限设置") {
+                    SignalAction(ui("权限设置")) {
                         ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             android.net.Uri.parse("package:${ctx.packageName}")))
                     }
                 }
-                if (!enabled) SignalAction("开启定位") { ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                if (!enabled) SignalAction(ui("开启定位")) { ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
             }
         }
     }
@@ -216,12 +208,12 @@ internal fun ColumnScope.SignalHome(
                 title = { Text(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), color = C.Text) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(frame.network, color = C.Type)
-                        Text(item.status, color = C.Variable)
-                        item.values.forEach { (name, value) -> Text("$name   ${value.display()}", color = C.Text) }
-                        if (item.details.isNotEmpty()) Text(item.fullDetails(), color = C.Text)
+                        Text(signalText(frame.network), color = C.Type)
+                        Text(item.displayStatus(), color = C.Variable)
+                        item.values.forEach { (name, value) -> Text("${ui(name)}   ${value.display()}", color = C.Text) }
+                        if (item.details.isNotEmpty()) Text(signalText(item.fullDetails()), color = C.Text)
                     }
-                }, confirmButton = { SignalAction("关闭") { inspected = null } })
+                }, confirmButton = { SignalAction(ui("关闭")) { inspected = null } })
         }
         return
     }
@@ -243,17 +235,17 @@ internal fun ColumnScope.SignalHome(
             SignalPanel.NEIGHBORS -> Column(card) { NeighborPanel(radio) }
             SignalPanel.INFO -> Column(card, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("网络信息", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(ui("网络信息"), Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Medium)
                     Text(current?.time?.signalTime().orEmpty(), color = muted, fontSize = 12.sp)
                 }
-                Text(current?.network ?: "暂无网络数据", color = C.Type, fontSize = 14.sp)
+                Text(current?.network?.let(::signalText) ?: ui("暂无网络数据"), color = C.Type, fontSize = 14.sp)
                 HorizontalDivider(color = C.GridAxis)
-                Text(radio?.status ?: "暂无样本", color = C.Variable, fontSize = 14.sp)
+                Text(radio?.displayStatus() ?: ui("暂无样本"), color = C.Variable, fontSize = 14.sp)
                 val details = radio?.details.orEmpty()
                 if (tab < 2 && current != null) {
                     Column(Modifier.fillMaxWidth()) { CellPanel(current, tab, true) }
                 } else if (details.isNotEmpty()) {
-                    Text(details, color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
+                    Text(signalText(details), color = C.Text, fontSize = 13.sp, lineHeight = 21.sp)
                 }
             }
             SignalPanel.SKY -> SatelliteSky(
@@ -270,15 +262,17 @@ internal fun ColumnScope.SignalHome(
     Column(Modifier.fillMaxWidth().background(C.Panel, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("采集定位坐标", color = C.Text, fontSize = 13.sp)
-            if (recording) Text(if (SignalService.coordinates) "已开启" else "已关闭", color = C.Variable)
-            else SignalAction(if (gps) "已开启" else "已关闭", if (gps) C.Type else C.Text) { onGpsChange(!gps) }
+            if (tab == 3) {
+                Text(ui("采集定位坐标"), color = C.Text, fontSize = 13.sp)
+                if (recording) Text(if (SignalService.coordinates) ui("已开启") else ui("已关闭"), color = C.Variable)
+                else SignalAction(if (gps) ui("已开启") else ui("已关闭"), if (gps) C.Type else C.Text) { onGpsChange(!gps) }
+            }
             Spacer(Modifier.weight(1f))
             Box {
-                SignalAction("记录管理") { menu = true }
+                SignalAction(ui("记录管理")) { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = C.PanelAlt) {
                     val closed = files.filter { it.name != active }.asReversed()
-                    if (closed.isEmpty()) DropdownMenuItem(text = { Text("暂无已结束的记录", color = muted) }, onClick = { menu = false })
+                    if (closed.isEmpty()) DropdownMenuItem(text = { Text(ui("暂无已结束的记录"), color = muted) }, onClick = { menu = false })
                     closed.forEach { f ->
                         DropdownMenuItem(text = { Text(f.signalStart.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
                             onClick = { managed = f; menu = false })
@@ -289,19 +283,21 @@ internal fun ColumnScope.SignalHome(
     }
     Spacer(Modifier.navigationBarsPadding())
     val file = managed
+    val legacy = file?.parentFile == ctx.signalDir()
+    val warning = ui("旧版合并记录，删除会影响所有信号面板。")
     if (file != null && !remove) AlertDialog(onDismissRequest = { managed = null },
         containerColor = C.PanelAlt, title = { Text(file.signalStart.signalTime("yyyy-MM-dd HH:mm:ss"), color = C.Text) },
-        text = { Text("整次信号记录 · 包含所有信号源", color = C.TextDim) },
-        confirmButton = { SignalAction("导出 CSV") { export.launch("HertzFlow-signal-" + file.nameWithoutExtension + ".csv") } },
-        dismissButton = { SignalAction("删除记录", coral) { remove = true } })
+        text = { Text(if (legacy) warning else page.title, color = C.TextDim) },
+        confirmButton = { SignalAction(ui("导出 CSV")) { export.launch("HertzFlow-" + (if (legacy) "signal" else page.name) + "-" + file.nameWithoutExtension + ".csv") } },
+        dismissButton = { SignalAction(ui("删除记录"), coral) { remove = true } })
     if (remove && file != null) AlertDialog(onDismissRequest = { remove = false },
         containerColor = C.PanelAlt, titleContentColor = Color.White, textContentColor = C.Text,
-        title = { Text("删除这次信号记录？") }, text = { Text("删除后无法恢复。") },
-        confirmButton = { SignalAction("删除", coral) {
-            if (file.delete()) { managed = null; revision++ } else Toast.makeText(ctx, "删除失败", Toast.LENGTH_SHORT).show()
+        title = { Text(ui("删除这次信号记录？")) }, text = { Text(if (legacy) warning else ui("删除后无法恢复。")) },
+        confirmButton = { SignalAction(ui("删除"), coral) {
+            if (file.delete()) { managed = null; revision++ } else Toast.makeText(ctx, ui("删除失败"), Toast.LENGTH_SHORT).show()
             remove = false
         } },
-        dismissButton = { SignalAction("取消") { remove = false } })
+        dismissButton = { SignalAction(ui("取消")) { remove = false } })
 }
 
 internal val muted = Color(0xFFB6BDC7)
@@ -315,6 +311,7 @@ internal fun SignalAction(label: String, tint: Color = C.PowerLine, click: () ->
 }
 
 internal fun Double.metricText(key: String) = when (key) {
+    WIFI_PING, PUBLIC_PING, WIFI_LOSS, PUBLIC_LOSS -> String.format(Locale.US, "%.1f", this)
     WIFI_DOWN, WIFI_UP -> when {
         this == 0.0 -> "0"
         this < 0.001 -> "<0.001"
@@ -333,7 +330,7 @@ private val cellKeys = listOf("SS-RSRP dBm", "SS-RSRQ dB", "SS-SINR dB",
 
 internal fun signalKeys(tab: Int, seen: Set<String>): List<String> {
     val order = when (tab) {
-        2 -> listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", WIFI_DOWN, WIFI_UP)
+        2 -> listOf("RSSI dBm", "链路 Mbps", "接收 Mbps", "发送 Mbps", WIFI_DOWN, WIFI_UP, WIFI_PING, PUBLIC_PING, WIFI_LOSS, PUBLIC_LOSS)
         3 -> listOf("速度 km/h", "精度 m", "海拔 m", "方向 °", "可见卫星", "参与定位", "纬度 °", "经度 °")
         else -> cellKeys
     }
@@ -364,11 +361,11 @@ private fun SignalChart(
         scope.launch {
             try {
                 val name = withContext(Dispatchers.IO) { request.save(ctx) }
-                Toast.makeText(ctx, "已保存至下载目录：$name", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, (if (inEnglish) "Saved to Downloads: $name" else "已保存至下载目录：$name"), Toast.LENGTH_LONG).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                Toast.makeText(ctx, "导出失败，请检查存储权限和剩余空间", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, ui("导出失败，请检查存储权限和剩余空间"), Toast.LENGTH_SHORT).show()
             } finally {
                 pending = null
             }
@@ -418,7 +415,7 @@ private fun SignalChart(
             }
         } catch (_: java.io.IOException) {
             archive = emptyList()
-            Toast.makeText(ctx, "读取信号记录失败", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, ui("读取信号记录失败"), Toast.LENGTH_SHORT).show()
         } finally {
             loading = false
         }
@@ -443,7 +440,9 @@ private fun SignalChart(
             signalColor(tab, k, keys.indexOf(k))
         }
     }
-    val lines = colors.filterKeys { it in active }
+    val visibility = rememberCurveVisibility(signalHeadlineKey(tab))
+    val buttons = keys.filterNot { it in visibility.hidden }
+    val lines = colors.filterKeys { it in active && it !in visibility.hidden }
     val values = current?.radios?.get(tab)?.values.orEmpty()
     LaunchedEffect(span) {
         delay(400)
@@ -459,7 +458,7 @@ private fun SignalChart(
             select(null)
         }
     }
-    LaunchedEffect(interactive, locked, span, expanded, active) { select(null) }
+    LaunchedEffect(interactive, locked, span, expanded, active, visibility.hidden) { select(null) }
     LaunchedEffect(inspection, frozenEnd) {
         if (inspection != null && frozenEnd == null) {
             delay(BUBBLE_TIMEOUT_MS)
@@ -486,17 +485,18 @@ private fun SignalChart(
                     frozenEnd = null
                     select(null)
                 }) else null, select = ::select)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val columns = (maxWidth.value / (94 * LocalDensity.current.fontScale)).toInt().coerceIn(1, 3)
+            if (buttons.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val minWidth = if (inEnglish && tab == 2) 108 else 94
+                val columns = (maxWidth.value / (minWidth * LocalDensity.current.fontScale)).toInt().coerceIn(1, 3)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    keys.chunked(columns).forEach { row ->
+                    buttons.chunked(columns).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             row.forEach { k ->
                                 val on = k in active
                                 val reading = values[k]?.let {
                                     if (k.endsWith("°")) String.format(Locale.US, "%.4f", it) else it.metricText(k)
                                 } ?: "—"
-                                CurveToggle(k, reading, colors.getValue(k), on, Modifier.weight(1f)) {
+                                CurveToggle(ui(k), reading, colors.getValue(k), on, Modifier.weight(1f)) {
                                     active = if (on) active - k else active + k
                                     prefs.edit().putStringSet(prefKey, active).apply()
                                 }
@@ -513,12 +513,14 @@ private fun SignalChart(
                     frozenEnd = null
                     select(null)
                 }, maxWindowMs = maxSpan)
-                Spacer(Modifier.weight(1f))
+                visibility.Button(keys.associateWith { ui(it) })
                 Text(when {
-                    offset > 0 && window.startMs == first -> "已到最早"
-                    offset > 0 -> "左滑回最新"
-                    else -> "点按指标显隐"
-                }, color = muted, fontSize = 11.sp)
+                    offset > 0 && window.startMs == first -> ui("已到最早")
+                    offset > 0 -> ui("左滑回最新")
+                    buttons.isEmpty() -> ""
+                    else -> ui("点按指标显隐")
+                }, color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 LockButton(locked, {
                     if (locked) {
                         frozenEnd?.let { offset = (latest - it).coerceIn(0L, limit) }
@@ -531,10 +533,10 @@ private fun SignalChart(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(window.startMs.signalTime("MM-dd HH:mm:ss") + " – " + window.endMs.signalTime(),
                     color = C.TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                SignalAction(if (pending == null) "导出 JSON" else "导出中…") {
+                SignalAction(if (pending == null) ui("导出 JSON") else ui("导出中…")) {
                     if (pending != null) return@SignalAction
                     if (visible.isEmpty() && !loading) {
-                        Toast.makeText(ctx, "当前时间段没有数据", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, ui("当前时间段没有数据"), Toast.LENGTH_SHORT).show()
                         return@SignalAction
                     }
                     val request = SignalExport(tab, window, lines.keys.toSet(), inspection?.frame, visible,
@@ -604,6 +606,9 @@ private fun SignalPlot(
     val series = remember(data, tab, lines) {
         lines.keys.associateWith { k -> data.map { it.radios[tab].values[k] } }
     }
+    val lossBands = remember(data, tab, lines) {
+        if (tab == 2) pingLossBands(data, lines.keys) else emptyList()
+    }
     val strength = remember(series) {
         signalAxis(series.filterKeys { it.endsWith(" dBm") }.values.flatten().filterNotNull(), true)
     }
@@ -626,12 +631,12 @@ private fun SignalPlot(
     val clear by rememberUpdatedState { select(null) }
     if (left != null || onLatest != null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (strength != null) "信号强度 · dBm" else units,
+            Text(if (strength != null) ui("信号强度 · dBm") else units,
                 modifier = Modifier.weight(1f), color = if (strength != null) C.PowerLine else muted,
                 fontSize = 11.sp, lineHeight = 18.sp, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (onLatest != null) {
-                Text("回到最新", color = C.PowerLine, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
+                Text(ui("回到最新"), color = C.PowerLine, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1,
                     modifier = Modifier.padding(start = 4.dp, end = if (dual) 4.dp else 0.dp).clip(RoundedCornerShape(6.dp))
                         .background(C.PowerLine.copy(alpha = .12f))
                         .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onLatest)
@@ -647,7 +652,7 @@ private fun SignalPlot(
     Row(Modifier.fillMaxWidth().height(height.dp)) {
         if (left != null) AxisLabels(left, false, if (strength != null) C.PowerLine else muted)
         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)
-            .pointerInput(interactive, locked, maxSpan) {
+            .excludePanelSwipe().pointerInput(interactive, locked, maxSpan) {
                 detectChartGestures(
                     interactive, locked, { currentWindow.durationMs }, maxSpan,
                     showBubbleAt = { x, y ->
@@ -660,6 +665,15 @@ private fun SignalPlot(
             }, contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 fun x(t: Long) = window.x(t, size.width)
+                var painted = 0f
+                for (band in lossBands) {
+                    val raw = x(band.first).coerceIn(0f, (size.width - 1f).coerceAtLeast(0f))
+                    val start = maxOf(painted, raw)
+                    val end = maxOf(x(band.last), raw + 1f).coerceAtMost(size.width)
+                    if (end > start) drawRect(Color(0x29FF7777), Offset(start, 0f),
+                        androidx.compose.ui.geometry.Size(end - start, size.height))
+                    painted = end
+                }
                 for (i in 0..4) {
                     val y = size.height * i / 4
                     val x = size.width * i / 4
@@ -672,13 +686,17 @@ private fun SignalPlot(
                     val color = lines.getValue(key)
                     var last: Offset? = null
                     var prior: SignalFrame? = null
-                    val rate = isThroughput(key)
+                    val latency = key == WIFI_PING || key == PUBLIC_PING
+                    val rate = isWifiTimedMetric(key)
                     val rateGap = 1750L + 2 * ((window.endMs - window.startMs) / 600)
                     values.forEachIndexed { i, value ->
                         val frame = data[i]
                         if (!rate && frame.trafficOnly) return@forEachIndexed
                         if (rate && prior != null && !prior!!.canJoinTraffic(frame, rateGap)) last = null
-                        if (rate && value == null) return@forEachIndexed
+                        if (rate && value == null) {
+                            if (latency && frame.radios[tab].values.lostPing(key)) last = null
+                            return@forEachIndexed
+                        }
                         val point = value?.let {
                             Offset(x(data[i].time), size.height * axis.y(it))
                         }
@@ -703,9 +721,10 @@ private fun SignalPlot(
                 SignalBubble(inspection, window, tab, lines)
             }
             if (left == null) Text(when {
-                lines.isEmpty() -> "点按下方指标显示曲线"
-                loading -> "读取中…"
-                else -> "所选指标暂无数据"
+                lossBands.isNotEmpty() -> ui("丢包 · 未收到回复")
+                lines.isEmpty() -> ui("点按下方指标显示曲线")
+                loading -> ui("读取中…")
+                else -> ui("所选指标暂无数据")
             },
                 color = C.Text, fontSize = 13.sp)
         }
@@ -724,10 +743,23 @@ internal fun signalBubbleTop(finger: Int, height: Int, gap: Int): Int =
 
 private class SignalInspection(val frame: SignalFrame, val fingerY: Float)
 
+internal fun pingLossBands(data: List<SignalFrame>, keys: Set<String>): List<LongRange> {
+    val bands = mutableListOf<LongRange>()
+    for (frame in data) {
+        val metrics = frame.radios[2].values
+        if (keys.none { metrics.lostPing(it) }) continue
+        val last = bands.lastOrNull()
+        if (last != null && frame.time - last.last <= 650L) {
+            bands[bands.lastIndex] = last.first..(frame.time + 500L)
+        } else bands.add((frame.time - 500L)..(frame.time + 500L))
+    }
+    return bands
+}
+
 internal fun nearestSignalPoint(data: List<SignalFrame>, tab: Int, keys: Set<String>, time: Long) =
     data.asSequence().filter { frame ->
         val values = frame.radios.getOrNull(tab)?.values.orEmpty()
-        keys.any { it in values }
+        keys.any { it in values || (tab == 2 && values.lostPing(it)) }
     }.minByOrNull { abs(it.time - time) }
 
 @Composable
@@ -761,8 +793,12 @@ private fun SignalBubble(point: SignalInspection, window: ChartTimeline, tab: In
             Text(frame.time.signalTime("HH:mm:ss.SSS"), color = C.Text, fontSize = 11.sp,
                 lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
             lines.forEach { (key, color) ->
+                if ((key == WIFI_PING || key == PUBLIC_PING) && values.lostPing(key)) {
+                    Text(ui(key.substringBefore("延迟")) + ui(" · 丢包"), color = Color(0xFFFFABAB), fontSize = 11.sp)
+                    return@forEach
+                }
                 val value = values[key] ?: return@forEach
-                val label = key.substringBeforeLast(' ', key)
+                val label = if (' ' in key) ui(key).substringBeforeLast(' ') else ui(key)
                 val unit = key.substringAfterLast(' ', "")
                 Text("$label  ${value.metricText(key)} $unit", color = color, fontSize = 11.sp, lineHeight = 16.sp)
             }

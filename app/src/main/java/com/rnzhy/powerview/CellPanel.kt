@@ -72,7 +72,7 @@ private fun PositionEye(frame: SignalFrame, live: Boolean) {
     }
     val tint = if (open) C.PowerLine else C.TextDim
     Row(Modifier.clickable { open = !open; fix = null }.heightIn(min = 30.dp)
-        .semantics { contentDescription = if (open) "隐藏位置" else "查看位置" },
+        .semantics { contentDescription = if (open) ui("隐藏位置") else ui("查看位置") },
         verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(21.dp)) {
             drawOval(tint, Offset(0f, size.height * .2f), size.copy(height = size.height * .6f), style = Stroke(1.5.dp.toPx()))
@@ -81,11 +81,11 @@ private fun PositionEye(frame: SignalFrame, live: Boolean) {
         }
         Spacer(Modifier.width(6.dp))
         Text(when {
-            !open -> "位置已隐藏"
+            !open -> ui("位置已隐藏")
             stored != null -> stored
-            !live -> "此样本未记录坐标"
-            !ctx.allowed(android.Manifest.permission.ACCESS_FINE_LOCATION) || !ctx.locationOn() -> "请开启精确定位"
-            else -> fix ?: "定位中…"
+            !live -> ui("此样本未记录坐标")
+            !ctx.allowed(android.Manifest.permission.ACCESS_FINE_LOCATION) || !ctx.locationOn() -> ui("请开启精确定位")
+            else -> fix ?: ui("定位中…")
         }, color = tint, fontSize = 12.sp)
     }
 }
@@ -104,21 +104,21 @@ internal fun CellPanel(frame: SignalFrame, tab: Int, live: Boolean) {
     val radio = frame.radios[tab]
     val serving = radio.cells.filter { it.role != "邻区" }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("服务小区", color = C.Text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(ui("服务小区"), color = C.Text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         PositionEye(frame, live)
     }
-    if (radio.details.isNotBlank()) Text(radio.details, color = C.Text, fontSize = 12.sp, lineHeight = 16.sp)
+    if (radio.details.isNotBlank()) Text(signalText(radio.details), color = C.Text, fontSize = 12.sp, lineHeight = 16.sp)
     for (c in serving) {
-        Property(c.role, c.rat)
+        Property(ui(c.role), c.rat)
         val legacy = c.rat == "GSM" || c.rat == "WCDMA"
         Property(if (legacy) "LAC" else "TAC", c.tac)
         Property(when (c.rat) { "GSM" -> "BSIC"; "WCDMA" -> "PSC"; else -> "PCI" }, c.pci)
         Property(when (c.rat) { "NR" -> "NCI"; "LTE" -> "ECI"; else -> "CID" }, c.ci)
         Property(when (c.rat) { "NR" -> "NR-ARFCN"; "LTE" -> "EARFCN"; "WCDMA" -> "UARFCN"; else -> "ARFCN" }, c.channel)
-        c.frequency?.let { Property("频率", "${it.display()} MHz") }
+        c.frequency?.let { Property(ui("频率"), "${it.display()} MHz") }
         if (!legacy) Property("BAND", c.band)
         val prefix = if (c.rat == "NR") "SS-" else ""
-        Property(if (legacy) "信号" else "${prefix}RSRP", if (c.power == "—") "—" else "${c.power} dBm")
+        Property(if (legacy) ui("信号") else "${prefix}RSRP", if (c.power == "—") "—" else "${c.power} dBm")
         if (!legacy) {
             Property("${prefix}RSRQ", if (c.quality == "—") "—" else "${c.quality} dB")
             Property(if (c.rat == "NR") "SS-SINR" else "RSSNR", if (c.sinr == "—") "—" else "${c.sinr} dB")
@@ -129,20 +129,20 @@ internal fun CellPanel(frame: SignalFrame, tab: Int, live: Boolean) {
 @Composable
 internal fun NeighborPanel(radio: Radio?) {
     val neighbors = radio?.cells.orEmpty().filter { it.role == "邻区" }
-    Text("邻区 · ${neighbors.size}", color = C.Text, fontWeight = FontWeight.Medium)
-    if (neighbors.isEmpty()) Text("系统未上报邻区", color = C.TextDim, fontSize = 12.sp)
+    Text((if (inEnglish) "Neighbors · ${neighbors.size}" else "邻区 · ${neighbors.size}"), color = C.Text, fontWeight = FontWeight.Medium)
+    if (neighbors.isEmpty()) Text(ui("系统未上报邻区"), color = C.TextDim, fontSize = 12.sp)
     for ((rat, rows) in neighbors.groupBy { it.rat }) {
         val nr = rat == "NR"
         val legacy = rat == "GSM" || rat == "WCDMA"
         val labels = when {
             nr -> listOf("BAND","NR-ARFCN","PCI","SS-RSRP","SS-RSRQ","SS-SINR")
-            legacy -> listOf("BAND","频点",if (rat == "GSM") "BSIC" else "PSC","dBm","—","—")
+            legacy -> listOf("BAND",ui("频点"),if (rat == "GSM") "BSIC" else "PSC","dBm","—","—")
             else -> listOf("BAND","EARFCN","PCI","RSRP","RSRQ","RSSNR")
         }
         Text("$rat  ·  dBm / dB", color = C.TextDim, fontSize = 11.sp, lineHeight = 14.sp)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxOf(maxWidth, (296 * androidx.compose.ui.platform.LocalDensity.current.fontScale).dp)
-            Column(Modifier.horizontalScroll(rememberScrollState()).width(width)) {
+            Column(Modifier.excludePanelSwipe().horizontalScroll(rememberScrollState()).width(width)) {
                 for (i in -1 until rows.size) {
                     val cells = if (i < 0) labels else rows[i].run { listOf(band,channel,pci,power,quality,sinr) }
                     Row(Modifier.fillMaxWidth().background(if (i % 2 == 0) C.Panel else C.PanelAlt)) {

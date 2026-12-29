@@ -21,13 +21,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 // 与功率列表一致，最短显示间隔保留全部原始采样。
-private fun Long.signalBucket(interval: Long) = if (interval <= 1_000L) this else this / interval
+internal fun Long.signalBucket(interval: Long) = if (interval <= 1_000L) this else this / interval
 
 internal data class SignalPage(val rows: List<SignalFrame>, val cursor: Long)
 
 // Scan backwards on line boundaries so a long session need not be decoded into memory.
 // A partial final line from an interrupted recording can be skipped.
-internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: Int = 150, tab: Int = 2): SignalPage {
+internal fun File.signalPage(
+    cursor: Long, before: Long, interval: Long, limit: Int = 150, tab: Int = 2,
+    from: Long = Long.MIN_VALUE,
+): SignalPage {
     val rows = ArrayList<SignalFrame>()
     var bucket = if (before == Long.MAX_VALUE) Long.MAX_VALUE else before.signalBucket(interval)
     RandomAccessFile(this, "r").use { input ->
@@ -45,6 +48,7 @@ internal fun File.signalPage(cursor: Long, before: Long, interval: Long, limit: 
                 if (last > i + 1) {
                     val line = String(bytes, i + 1, last - i - 1, Charsets.UTF_8)
                     val frame = runCatching { decodeSignal(line) }.getOrNull()
+                    if (frame != null && frame.time < from) return SignalPage(rows, 0L)
                     if (frame != null && (tab == 2 || !frame.trafficOnly) && frame.time.signalBucket(interval) < bucket) {
                         bucket = frame.time.signalBucket(interval)
                         rows += frame
@@ -90,7 +94,13 @@ internal fun SignalList(
     val keys = remember(rows, tab) { signalKeys(tab, rows.flatMap { it.radios[tab].values.keys }.toSet()) }
     val hScroll = rememberScrollState()
     val list = rememberLazyListState()
-    val width = 206.dp + 102.dp * keys.size + 190.dp
+    val visibility = rememberListVisibility(signalHeadlineKey(tab))
+    val columns = signalColumns(keys)
+    val ids = columns.keys.toList()
+    val shown = visibleFields(ids, visibility.hidden)
+    val indices = ids.indices.filter { ids[it] in shown }
+    val widths = ids.indices.map { when (it) { 0 -> 182.dp; ids.lastIndex -> 190.dp; else -> 102.dp } }
+    val width = indices.fold(24.dp) { sum, i -> sum + widths[i] }
     val loadMore by remember {
         derivedStateOf {
             val layout = list.layoutInfo
@@ -113,39 +123,40 @@ internal fun SignalList(
             shape = RoundedCornerShape(10.dp)) {
             Row(Modifier.fillMaxWidth().background(C.PanelAlt), verticalAlignment = Alignment.CenterVertically) {
                 if (fullscreen) BackChevronButton(onClick = { fullscreen = false })
-                Row(Modifier.weight(1f).horizontalScroll(hScroll).padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    ListHeaderCell("时间", 182.dp)
-                    keys.forEach { ListHeaderCell(it, 102.dp) }
-                    ListHeaderCell("状态", 190.dp)
+                Row(Modifier.weight(1f).excludePanelSwipe().horizontalScroll(hScroll).padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    indices.forEach { i -> ListHeaderCell(columns.getValue(ids[i]), widths[i]) }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (rows.isEmpty()) Text(if (cursor.index >= 0) "正在读取…" else "暂无记录",
+                if (rows.isEmpty()) Text(if (cursor.index >= 0) ui("正在读取…") else ui("暂无记录"),
                     color = C.Text, fontSize = 13.sp)
-                Box(Modifier.fillMaxSize().horizontalScroll(hScroll)) {
+                Box(Modifier.fillMaxSize().padding(start = if (fullscreen) ChartControlHeight else 0.dp).excludePanelSwipe().horizontalScroll(hScroll)) {
                     LazyColumn(state = list, modifier = Modifier.width(width)) {
                         items(rows, key = { it.time.signalBucket(interval) }) { frame ->
                             val radio = frame.radios[tab]
                             Row(Modifier.fillMaxWidth().clickable { onDetails(frame) }
                                 .padding(horizontal = 12.dp, vertical = 1.dp)) {
-                                ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), 182.dp, muted)
+                                if (0 in indices) ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), 182.dp, muted)
                                 keys.forEachIndexed { index, k ->
+                                    if (index + 1 !in indices) return@forEachIndexed
                                     val value = radio.values[k]
                                     ListCell(value?.metricText(k) ?: "—", 102.dp,
                                         if (value == null) muted else signalColor(tab, k, index), index == 0)
                                 }
-                                ListCell(radio.status, 190.dp, C.Text)
+                                if (ids.lastIndex in indices) ListCell(radio.displayStatus(), 190.dp, C.Text)
                             }
                             HorizontalDivider(color = C.Border.copy(alpha = 0.5f))
                         }
                         if (rows.isNotEmpty()) item {
-                            Text(if (cursor.index < 0) "已到最早的记录" else "继续下滑加载更早的记录…",
+                            Text(if (cursor.index < 0) ui("已到最早的记录") else ui("继续下滑加载更早的记录…"),
                                 color = muted, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                         }
                     }
                 }
             }
-            SampleListControls(interval, fullscreen) { fullscreen = !fullscreen }
+            SampleListControls(interval, fullscreen, visibility, columns, {
+                SignalTable(tab, interval, keys, files, samples).onlyColumns(indices)
+            }) { fullscreen = !fullscreen }
         }
     }
     if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },

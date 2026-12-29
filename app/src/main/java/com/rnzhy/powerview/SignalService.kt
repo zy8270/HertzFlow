@@ -6,8 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.timeout
+import kotlinx.coroutines.flow.*
 import kotlin.time.Duration.Companion.seconds
 import org.json.JSONArray
 import org.json.JSONObject
@@ -107,11 +106,11 @@ internal fun Context.exportSignals(file: File, uri: Uri) {
             out.write(fields.joinToString(",") { csvField(it) })
             out.newLine()
         }
-        row(listOf("时间", "时间戳(ms)", "网络", "来源", "状态", "详情") + keys)
+        row((listOf("时间", "时间戳(ms)", "网络", "来源", "状态", "详情") + keys).map(::ui))
         file.frames { frame ->
             val time = frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS")
             frame.radios.filter { it.name.isNotEmpty() }.forEach { r ->
-                row(listOf(time, frame.time.toString(), frame.network, r.name, r.status, r.fullDetails()) +
+                row(listOf(time, frame.time.toString(), signalText(frame.network), ui(r.name), r.displayStatus(), signalText(r.fullDetails())) +
                     keys.map { r.values[it]?.toString().orEmpty() })
             }
         }
@@ -122,10 +121,23 @@ class SignalService : Service() {
     internal companion object {
         val measureSpeed = MutableStateFlow(false)
         val latest = MutableStateFlow<SignalFrame?>(null)
-        @Volatile var startedAt = 0L
-            private set
-        @Volatile var activeFile: String? = null
-            private set
+        val starts = MutableStateFlow<Map<Int, Long>>(emptyMap())
+        val recent = List(4) { MutableStateFlow(emptyList<SignalFrame>()) }
+        val stream = MutableSharedFlow<SignalFrame>(replay = 1, extraBufferCapacity = 16)
+        val writeErrors = List(4) { MutableStateFlow<String?>(null) }
+        fun errorFor(tab: Int) = writeErrors[tab].value ?: failure.value
+        fun isRecording(tab: Int) = starts.value.containsKey(tab)
+
+        fun syncSessions(gps: Boolean) {
+            val old = starts.value
+            val next = Prefs.settings.value.sessionStarts(old, System.currentTimeMillis())
+            coordinates = gps && 3 in next
+            starts.value = next
+            signalTabs.filter { old[it] != next[it] }.forEach {
+                recent[it].value = emptyList()
+                writeErrors[it].value = null
+            }
+        }
 
         fun resumeIfEnabled(context: Context, gps: Boolean = false) {
             if (Prefs.settings.value.userStopped || Prefs.settings.value.recordSignal != true || recording.value ||
@@ -133,21 +145,18 @@ class SignalService : Service() {
             runCatching {
                 androidx.core.content.ContextCompat.startForegroundService(context,
                     Intent(context, SignalService::class.java).putExtra("gps", gps))
-            }.onFailure { failure.value = "无法启动信号记录，请检查前台服务权限" }
+            }.onFailure { failure.value = ui("无法启动信号记录，请检查前台服务权限") }
         }
 
         fun stop(context: Context) {
-            Prefs.setRecordSignal(false)
             failure.value = null
             context.stopService(Intent(context, SignalService::class.java))
         }
 
         val recording = MutableStateFlow(false)
-        val recent = MutableStateFlow(emptyList<SignalFrame>())
         val failure = MutableStateFlow<String?>(null)
-        var coordinates = false
+        @Volatile var coordinates = false
             private set
-        const val STOP = "stopSignal"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -155,7 +164,6 @@ class SignalService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Prefs.init(this)
-        if (intent?.action == STOP) Prefs.setRecordSignal(false)
         if (Prefs.settings.value.userStopped || Prefs.settings.value.recordSignal != true) {
             failure.value = null
             stopSelf()
@@ -163,72 +171,84 @@ class SignalService : Service() {
         }
         if (recording.value) return START_STICKY
         failure.value = null
-        coordinates = intent?.getBooleanExtra("gps", false) == true
+        coordinates = intent?.getBooleanExtra("gps", false) == true && Prefs.settings.value.recordsSignal(3)
         try {
-            val channel = "signal_log"
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
-                    NotificationChannel(channel, "信号记录", NotificationManager.IMPORTANCE_LOW))
+            val notification = ChargingPowerService.notificationForSignalStart() ?: run {
+                val channel = "signal_log"
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
+                        NotificationChannel(channel, ui("信号记录"), NotificationManager.IMPORTANCE_LOW))
+                }
+                val open = PendingIntent.getActivity(this, 72, Intent(this, MainActivity::class.java)
+                    .setAction("openSignal"), PendingIntent.FLAG_IMMUTABLE)
+                NotificationCompat.Builder(this, channel)
+                    .setSmallIcon(R.drawable.ic_stat_power)
+                    .setContentTitle(ui("信号采集中") + if (coordinates) ui(" · 含定位坐标") else "")
+                    .setContentText(PanelPage.entries.filter { SimPanels.slots.value.showsPanel(it.tab) && Prefs.settings.value.recordsSignal(it.tab) }.joinToString(" · ") { it.title })
+                    .setContentIntent(open).setOngoing(true)
+                    .addAction(0, ui("关闭"), MainActivity.closeRequest(this)).build()
             }
-            val stop = PendingIntent.getService(this, 0,
-                Intent(this, SignalService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-            val open = PendingIntent.getActivity(this, 72, Intent(this, MainActivity::class.java)
-                .setAction("openSignal"), PendingIntent.FLAG_IMMUTABLE)
-            startForeground(7342, NotificationCompat.Builder(this, channel)
-                .setSmallIcon(R.drawable.ic_stat_power)
-                .setContentTitle("信号采集中" + if (coordinates) " · 含定位坐标" else "")
-                .setContentText("卡1 · 卡2 · Wi-Fi · 正在记录信号")
-                .setContentIntent(open).setOngoing(true)
-                .addAction(0, "停止记录", stop).build())
+            startForeground(ChargingPowerService.NOTIFICATION_ID, notification)
         } catch (_: Exception) {
-            failure.value = "无法启动记录，请检查定位权限和系统定位开关"
+            failure.value = ui("无法启动记录，请检查定位权限和系统定位开关")
             stopSelf()
             return START_NOT_STICKY
         }
-        recent.value = emptyList()
-        startedAt = System.currentTimeMillis()
-        val name = "$startedAt.jsonl"
-        activeFile = name
+        syncSessions(coordinates)
         recording.value = true
         syncKeepAliveAfterToggle(this)
-        scope.launch { recordUntilStopped(name) }
+        signalTabs.forEach { tab ->
+            scope.launch {
+                starts.map { it[tab] }.distinctUntilChanged().collectLatest { start ->
+                    if (start != null) writeSession(tab, start)
+                }
+            }
+        }
+        scope.launch { recordUntilStopped() }
         return START_STICKY
     }
 
     @OptIn(FlowPreview::class)
-    private suspend fun recordUntilStopped(name: String) {
+    private suspend fun recordUntilStopped() {
         retrySignalLog(
             enabled = { Prefs.settings.value.let { !it.userStopped && it.recordSignal == true } },
             interrupted = { error ->
                 android.util.Log.w("SignalService", "Signal logging interrupted", error)
-                failure.value = "信号记录中断，正在重试，请检查剩余空间和权限"
+                failure.value = ui("信号记录中断，正在重试，请检查剩余空间和权限")
             }
         ) { onWrite ->
-            val file = File(signalDir(), name)
-            // 重试时隔开可能未写完的最后一行。
+            signalFrames(false, forRecording = true).timeout(30.seconds).collect { frame ->
+                stream.emit(frame)
+                failure.value = null
+                onWrite()
+            }
+        }
+    }
+
+    // 每个面板独立打开和关闭文件。单个文件写入失败时，其他面板继续记录。
+    private suspend fun writeSession(tab: Int, start: Long) {
+        var lastTime = start - 1
+        retrySignalLog(
+            enabled = { starts.value[tab] == start && !Prefs.settings.value.userStopped },
+            interrupted = {
+                writeErrors[tab].value = ui("信号记录中断，正在重试，请检查剩余空间和权限")
+            }
+        ) { onWrite ->
+            val file = File(signalDir().panelDir(tab), "$start.jsonl")
             java.io.FileOutputStream(file, true).bufferedWriter().use { writer ->
                 if (file.length() > 0) writer.newLine()
-                // 蜂窝低谷要到下个信号点才能确认。先显示测速点，按时间顺序落盘。
-                val pending = mutableListOf<SignalFrame>()
-                fun write(frame: SignalFrame) {
-                    writer.write(frame.encode())
+                stream.collect { frame ->
+                    if (frame.time <= lastTime || starts.value[tab] != start) return@collect
+                    val sample = frame.forPanel(tab)?.copy(segment = start) ?: return@collect
+                    writer.write(sample.encode())
                     writer.newLine()
-                }
-                try {
-                    signalFrames(coordinates).timeout(30.seconds).collect { frame ->
-                        if (frame.trafficOnly) pending.add(frame)
-                        else {
-                            while (pending.isNotEmpty() && pending.first().time <= frame.time)
-                                write(pending.removeAt(0))
-                            write(frame)
-                            writer.flush()
-                            failure.value = null
-                            onWrite()
-                        }
-                        recent.value = recent.value.withSample(frame.copy(segment = startedAt))
+                    writer.flush()
+                    lastTime = frame.time
+                    recent[tab].update { rows ->
+                        if (starts.value[tab] == start) rows.withSample(sample) else rows
                     }
-                } finally {
-                    pending.forEach(::write)
+                    writeErrors[tab].value = null
+                    onWrite()
                 }
             }
         }
@@ -236,7 +256,10 @@ class SignalService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        activeFile = null
+        starts.value = emptyMap()
+        recent.forEach { it.value = emptyList() }
+        writeErrors.forEach { it.value = null }
+        coordinates = false
         recording.value = false
         syncKeepAliveAfterToggle(this)
         super.onDestroy()
@@ -262,4 +285,18 @@ internal suspend fun retrySignalLog(
         waitForRetry(retryMs)
         retryMs = (retryMs * 2).coerceAtMost(60000L)
     }
+}
+
+internal fun AppSettings.sessionStarts(old: Map<Int, Long>, now: Long) =
+    signalTabs.filter(::recordsSignal).associateWith { old[it] ?: now }
+
+internal fun File.panelDir(tab: Int) = File(this, PanelPage.entries.first { it.tab == tab }.name).apply { mkdirs() }
+
+internal fun File.panelFiles(tab: Int, active: String?) =
+    (signalFiles(null) + panelDir(tab).signalFiles(active)).sortedBy { it.signalStart }
+
+internal fun SignalFrame.forPanel(tab: Int): SignalFrame? {
+    if (radios.getOrNull(tab)?.name.isNullOrEmpty()) return null
+    return copy(radios = radios.mapIndexed { index, radio -> if (index == tab) radio else Radio("", "") },
+        sky = if (tab == 3) sky else emptyList())
 }

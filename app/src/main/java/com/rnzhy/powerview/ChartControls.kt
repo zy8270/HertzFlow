@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rnzhy.powerview.ui.theme.CodeColors
@@ -144,7 +145,7 @@ fun LockButton(
         modifier = modifier
             .size(ChartControlHeight)
             .clip(RoundedCornerShape(7.dp))
-            .semantics { contentDescription = if (locked) "解除曲线锁定" else "锁定曲线" }
+            .semantics { contentDescription = if (locked) ui("解除曲线锁定") else ui("锁定曲线") }
             .background(motionColor(if (locked) CodeColors.LevelLine.copy(alpha = 0.18f) else CodeColors.PanelAlt))
             .clickable(
                 onClick = onToggle,
@@ -167,7 +168,7 @@ fun FullscreenButton(
         modifier = modifier
             .size(ChartControlHeight)
             .clip(RoundedCornerShape(7.dp))
-            .semantics { contentDescription = if (fullscreen) "退出全屏" else "进入全屏" }
+            .semantics { contentDescription = if (fullscreen) ui("退出全屏") else ui("进入全屏") }
             .background(motionColor(if (fullscreen) CodeColors.PowerLine.copy(alpha = 0.2f) else CodeColors.PanelAlt))
             .clickable(
                 onClick = onToggle,
@@ -198,7 +199,9 @@ fun PlugSwitchButton(
     switching: Boolean,
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    buttonSize: Dp = ChartControlHeight,
 ) {
+    val iconSize = buttonSize * (ControlIconSize / ChartControlHeight)
     val targetColor = when (on) {
         true -> CodeColors.PowerLine      // 已通电：蓝
         false -> CodeColors.Discharging   // 已断电：红
@@ -207,9 +210,9 @@ fun PlugSwitchButton(
     val color = motionColor(targetColor)
     Box(
         modifier = modifier
-            .size(ChartControlHeight)
+            .size(buttonSize)
             .clip(RoundedCornerShape(7.dp))
-            .semantics { contentDescription = if (on == true) "关闭插座" else "开启插座" }
+            .semantics { contentDescription = if (on == true) ui("关闭插座") else ui("开启插座") }
             .background(motionColor(if (on == true) targetColor.copy(alpha = 0.18f) else CodeColors.PanelAlt))
             .clickable(
                 enabled = !switching && on != null,
@@ -230,7 +233,7 @@ fun PlugSwitchButton(
                     ),
                     label = "plugSwitchAngle",
                 )
-                Canvas(Modifier.size(ControlIconSize)) {
+                Canvas(Modifier.size(iconSize)) {
                     val stroke = size.width * 0.13f
                     drawArc(
                         color = color,
@@ -243,7 +246,7 @@ fun PlugSwitchButton(
                     )
                 }
             } else {
-                PowerIcon(color, Modifier.size(ControlIconSize))
+                PowerIcon(color, Modifier.size(iconSize))
             }
         }
     }
@@ -286,7 +289,7 @@ fun RecordingPill(
         )
         Spacer(Modifier.width(4.dp))
         Text(
-            text = if (recording) "记录中" else "已停止",
+            text = if (recording) ui("记录中") else ui("已停止"),
             color = color,
             fontSize = 11.sp,
             lineHeight = 12.sp,
@@ -316,7 +319,7 @@ fun BackChevronButton(
     Box(
         modifier = modifier
             .size(ChartControlHeight)
-            .semantics { contentDescription = "返回" }
+            .semantics { contentDescription = ui("返回") }
             .clickable(
                 onClick = onClick,
             ),
@@ -354,7 +357,7 @@ fun IntervalPickerButton(
         ) {
             Text(
                 modifier = Modifier.animateContentSize(tween(CONTROL_MS)),
-                text = "间隔 ${options.firstOrNull { it.second == intervalMs }?.first ?: "--"}",
+                text = ui("间隔 ") + (options.firstOrNull { it.second == intervalMs }?.first ?: "--"),
                 color = CodeColors.Text,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,

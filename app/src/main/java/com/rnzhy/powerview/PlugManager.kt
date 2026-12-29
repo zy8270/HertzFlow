@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,7 @@ object PlugManager {
 
     private const val PREFS = "mi_plug_store"
     private const val KEY_DEVICES = "devices_json"
+    private const val KEY_DEVICE_ORDER = "device_order"
     private const val KEY_SCALE_PREFIX = "scale_"
     private const val LAN_FAIL_LIMIT = 3
 
@@ -72,10 +74,10 @@ object PlugManager {
     private var samplerJob: Job? = null
 
     /** LAN 连续失败计数（降级云端用）。 */
-    private val lanFailures = HashMap<String, Int>()
+    private val lanFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /** 各插座最近一次读到的开关状态：瞬时读丢时沿用，避免开关位抖动把曲线分段变红。 */
-    private val lastSwitch = HashMap<String, Boolean>()
+    private val lastSwitch = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /** 正在下发开关指令的设备（UI 显示转圈，避免"开了又弹回去"的抖动）。 */
     private val _switchBusy = MutableStateFlow<Set<String>>(emptySet())
@@ -106,17 +108,28 @@ object PlugManager {
      */
     suspend fun refreshDevices(): Int? = withContext(Dispatchers.IO) {
         val all = MiAccount.deviceList() ?: return@withContext null
+        val rooms = if (all.isEmpty()) emptyMap() else MiAccount.deviceRooms()
+        val oldRooms = _devices.value.associate { it.did to it.room }
         val metering = ArrayList<MiDevice>()
         val newProfiles = HashMap<String, PlugProfile>()
         for (device in all) {
             val profile = MiSpec.profileFor(device.urn) ?: continue
-            metering += device
+            metering += device.copy(room = if (rooms == null) oldRooms[device.did] else rooms[device.did].orEmpty())
             newProfiles[device.did] = profile
         }
-        _devices.value = metering
+        // 云端顺序不稳定。旧版本用本地清单初始化顺序，暂时缺席的设备保留原位置。
+        val previous = prefs?.getString(KEY_DEVICE_ORDER, null)?.let { raw ->
+            runCatching {
+                val ids = JSONArray(raw)
+                List(ids.length()) { ids.getString(it) }
+            }.getOrNull()
+        } ?: _devices.value.map { it.did }
+        val order = updatedPlugOrder(previous, metering)
+        val byId = metering.associateBy { it.did }
+        _devices.value = order.mapNotNull { byId[it] }
         _profiles.value = newProfiles
-        saveDevices()
-        metering.size
+        saveDevices(order)
+        byId.size
     }
 
     // ---------------------------------------------------------------- 采样循环
@@ -125,7 +138,18 @@ object PlugManager {
     fun startSampler() {
         if (samplerJob?.isActive == true) return
         if (_devices.value.isEmpty()) return
-        samplerJob = scope.launch { samplerLoop() }
+        samplerJob = scope.launch {
+            launch {
+                while (isActive) {
+                    for (device in _devices.value) {
+                        if (!isActive) break
+                        if (!Prefs.isPlugRecording(device.did)) runCatching { sampleOnce(device, false) }
+                    }
+                    delay(5000L)
+                }
+            }
+            samplerLoop()
+        }
     }
 
     fun stopSampler() {
@@ -145,13 +169,11 @@ object PlugManager {
             val started = SystemClock.elapsedRealtime()
             for (device in _devices.value) {
                 if (!scope.isActive) break
-                // 用户关掉了这台设备的记录：**完全不发网络请求**（省电的关键），
-                // 但保留它的记录文件与设备清单，重新打开立刻恢复采样。
                 if (!Prefs.isPlugRecording(device.did)) continue
                 // 单台设备出错绝不能带走整个循环：旧版没有这层保护，一次
                 // JSON 解析 / 刻度换算异常就让采样协程静默结束，所有插座从此
                 // 永远停在最后一帧（界面和通知栏都变成 `--`），只能杀进程恢复。
-                runCatching { sampleOnce(device) }
+                runCatching { sampleOnce(device, true) }
             }
             val interval = Prefs.settings.value.rates.plug.intervalMs
             val elapsed = SystemClock.elapsedRealtime() - started
@@ -174,8 +196,11 @@ object PlugManager {
         return profile
     }
 
-    private suspend fun sampleOnce(device: MiDevice) {
+    private suspend fun sampleOnce(device: MiDevice, recording: Boolean) {
         val profile = profileOf(device.did) ?: return
+        if (device.did in switchBusy.value || recording != Prefs.isPlugRecording(device.did)) return
+        val properties = profile.pollProperties(recording)
+        if (properties.isEmpty()) return
         val useLan = device.token.isNotEmpty() && device.localIp.isNotEmpty() &&
             (lanFailures[device.did] ?: 0) < LAN_FAIL_LIMIT
 
@@ -186,7 +211,7 @@ object PlugManager {
 
         if (useLan) {
             val t0 = System.currentTimeMillis()
-            values = MiioLan.getProps(device.localIp, device.token, device.did, profile.propRefs)
+            values = MiioLan.getProps(device.localIp, device.token, device.did, properties)
             rtt = System.currentTimeMillis() - t0
             if (values == null) {
                 lanFailures[device.did] = (lanFailures[device.did] ?: 0) + 1
@@ -203,7 +228,7 @@ object PlugManager {
         if (values == null) {
             // 云端兜底（共享设备没 token、或人不在家里时也能采）
             transport = "云端"
-            val refs = profile.propRefs.map { Triple(device.did, it.first, it.second) }
+            val refs = properties.map { Triple(device.did, it.first, it.second) }
             rtt = 0L
             values = MiAccount.getProps(refs)?.entries?.associate {
                 (it.key.second to it.key.third) to it.value
@@ -211,6 +236,8 @@ object PlugManager {
             if (values == null) error = error ?: "云端读取失败（登录可能过期）"
         }
 
+        if (recording != Prefs.isPlugRecording(device.did) || device.did in switchBusy.value ||
+            !kotlinx.coroutines.currentCoroutineContext().isActive) return
         val now = System.currentTimeMillis()
         if (values == null) {
             // 读取失败时保留上一次的开关状态与读数、只把通道标成离线：如果推一条
@@ -222,8 +249,8 @@ object PlugManager {
                 PlugLive(
                     did = device.did,
                     switchOn = prev?.switchOn,
-                    reading = prev?.reading,
-                    temperatureC = prev?.temperatureC ?: Float.NaN,
+                    reading = if (recording) prev?.reading else null,
+                    temperatureC = (if (recording) prev?.temperatureC else null) ?: Float.NaN,
                     transport = "离线",
                     rttMs = 0,
                     timestamp = now,
@@ -255,6 +282,12 @@ object PlugManager {
         }
         val switchOn = switchRead ?: lastSwitch[device.did]
         if (switchRead != null) lastSwitch[device.did] = switchRead
+
+        if (!recording) {
+            pushLive(device.did, PlugLive(device.did, switchOn, null, Float.NaN,
+                if (switchRead == null) "离线" else transport, rtt, now, error))
+            return
+        }
 
         val scale = resolveScale(device.did, rawVoltage, rawCurrent, rawPower, profile)
         // 功率可能是小数（cuco v3 是 float 瓦特），别在取整时丢掉
@@ -302,7 +335,7 @@ object PlugManager {
     }
 
     private fun pushLive(did: String, value: PlugLive) {
-        _live.value = _live.value + (did to value)
+        _live.update { it + (did to value) }
     }
 
     // ---------------------------------------------------------------- 开关
@@ -362,11 +395,12 @@ object PlugManager {
         device: MiDevice,
         profile: PlugProfile,
     ): Map<Pair<Int, Int>, Any>? {
+        val properties = profile.pollProperties(false)
         if (device.token.isNotEmpty() && device.localIp.isNotEmpty()) {
-            MiioLan.getProps(device.localIp, device.token, device.did, profile.propRefs)
+            MiioLan.getProps(device.localIp, device.token, device.did, properties)
                 ?.let { return it }
         }
-        val refs = profile.propRefs.map { Triple(device.did, it.first, it.second) }
+        val refs = properties.map { Triple(device.did, it.first, it.second) }
         return MiAccount.getProps(refs)?.entries?.associate {
             (it.key.second to it.key.third) to it.value
         }
@@ -439,7 +473,7 @@ object PlugManager {
 
     // ---------------------------------------------------------------- 持久化
 
-    private fun saveDevices() {
+    private fun saveDevices(order: List<String>) {
         val arr = JSONArray()
         for (d in _devices.value) {
             arr.put(
@@ -450,9 +484,13 @@ object PlugManager {
                     .put("urn", d.urn)
                     .put("token", d.token)
                     .put("ip", d.localIp)
+                    .put("room", d.room)
             )
         }
-        prefs?.edit { putString(KEY_DEVICES, arr.toString()) }
+        prefs?.edit {
+            putString(KEY_DEVICES, arr.toString())
+            putString(KEY_DEVICE_ORDER, JSONArray(order).toString())
+        }
     }
 
     private fun loadDevices() {
@@ -470,6 +508,7 @@ object PlugManager {
                     token = o.optString("token"),
                     localIp = o.optString("ip"),
                     online = true,
+                    room = if (o.isNull("room")) null else o.optString("room"),
                 )
             }
             _devices.value = devices
@@ -498,6 +537,22 @@ object PlugManager {
         _profiles.value = emptyMap()
         _live.value = emptyMap()
         stopSampler()
-        prefs?.edit { remove(KEY_DEVICES) }
+        prefs?.edit {
+            remove(KEY_DEVICES)
+            remove(KEY_DEVICE_ORDER)
+        }
     }
+}
+
+
+internal fun PlugProfile.pollProperties(recording: Boolean) = when {
+    recording -> propRefs
+    switchPiid > 0 -> listOf(switchSiid to switchPiid)
+    else -> emptyList()
+}
+
+internal fun updatedPlugOrder(previous: List<String>, devices: List<MiDevice>): List<String> {
+    val ids = previous.toCollection(linkedSetOf())
+    devices.map { it.did }.sorted().forEach { ids.add(it) }
+    return ids.toList()
 }

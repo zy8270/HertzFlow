@@ -56,24 +56,30 @@ class SignalArchiveTest {
         assertTrue(rate.update(WifiCounters("b", 660, 900, 9000)).isEmpty())
     }
 
-    @Test fun wifiHistoryRetainsBothPeaksAndJsonIncludesHiddenRates() {
+    @Test fun wifiHistoryRetainsLatencyAndRatePeaksAndExportsHiddenMetrics() {
         val dir = createTempDirectory().toFile()
         try {
             val file = File(dir, "1000.jsonl")
             file.bufferedWriter().use { out ->
                 repeat(10) { i ->
                     val radio = Radio("Wi-Fi", "AP", values = mapOf("RSSI dBm" to -60.0,
-                        WIFI_DOWN to if (i == 4) 25.0 else 0.0, WIFI_UP to if (i == 7) 11.5 else 0.0))
+                        WIFI_PING to if (i == 5) 101.3 else 1.8,
+                        PUBLIC_LOSS to 10.0,
+                        WIFI_DOWN to if (i == 4) 25.0 else 0.0, WIFI_UP to if (i == 7) 11.5 else 0.0) +
+                        (if (i == 8) emptyMap() else mapOf(PUBLIC_PING to if (i == 6) 63.5 else 21.5)))
                     out.appendLine(SignalFrame(1000L + 100 * i, "Wi-Fi", List(3) { radio }).encode())
                 }
             }
             val window = ChartTimeline(1000, 1900)
             val files = listOf(file)
             val chart = files.chartFrames(window, 2, 1000)
-            assertEquals(listOf(1000L, 1400L, 1700L, 1900L), chart.map { it.time })
+            assertEquals(listOf(1000L, 1400L, 1500L, 1600L, 1700L, 1800L, 1900L), chart.map { it.time })
+            assertEquals(listOf(1300L..2300L), pingLossBands(chart, setOf(PUBLIC_PING)))
             val out = StringWriter()
             assertEquals(10, SignalExport(2, window, setOf("RSSI dBm"), null, chart, files).write(out))
             val samples = JSONObject(out.toString()).getJSONArray("samples")
+            assertEquals(101.3, samples.getJSONObject(5).getJSONObject("metrics").getDouble(WIFI_PING), 0.001)
+            assertEquals(63.5, samples.getJSONObject(6).getJSONObject("metrics").getDouble(PUBLIC_PING), 0.001)
             assertEquals(11.5, samples.getJSONObject(7).getJSONObject("metrics").getDouble(WIFI_UP), 0.001)
         } finally { dir.deleteRecursively() }
     }

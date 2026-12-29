@@ -150,7 +150,7 @@ private fun EditorTitleBar(
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = if (lineCount == 0) "已折叠" else "$lineCount 行",
+            text = if (lineCount == 0) ui("已折叠") else (if (inEnglish) "$lineCount lines" else "$lineCount 行"),
             color = CodeColors.LineNumber,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
@@ -235,19 +235,19 @@ private fun buildDebugLines(
         )
         lines += DebugLine(
             key = "transport",
-            value = "\"${plugLive?.transport ?: "等待"}\"",
+            value = "\"${ui(plugLive?.transport ?: "等待")}\"",
             valueColor = if (plugLive?.transport == "LAN") CodeColors.Charging else CodeColors.Type,
             comment = if (plugLive != null && plugLive.rttMs > 0) "${plugLive.rttMs}ms" else null,
         )
         if (r != null) {
             lines += DebugLine(
                 key = "p.voltage",
-                value = if (r.voltageV.isNaN()) "\"不支持\"" else String.format(Locale.US, "%.1f V", r.voltageV),
+                value = if (r.voltageV.isNaN()) ui("\"不支持\"") else String.format(Locale.US, "%.1f V", r.voltageV),
                 comment = "raw=${r.rawVoltage}",
             )
             lines += DebugLine(
                 key = "p.current",
-                value = if (r.currentA.isNaN()) "\"不支持\"" else String.format(Locale.US, "%.3f A", r.currentA),
+                value = if (r.currentA.isNaN()) ui("\"不支持\"") else String.format(Locale.US, "%.3f A", r.currentA),
                 comment = "raw=${r.rawCurrent}",
             )
             lines += DebugLine(
@@ -275,7 +275,7 @@ private fun buildDebugLines(
         if (plugDevice == null) {
             lines += DebugLine(
                 key = "status",
-                value = "\"等待电池数据\"",
+                value = ui("\"等待电池数据\""),
                 valueColor = CodeColors.String,
             )
         }
@@ -293,12 +293,12 @@ private fun buildDebugLines(
     lines += DebugLine(
         key = "voltage",
         value = "${info.voltageMv} mV",
-        comment = if (settings.dualCell) "raw=${info.rawVoltageMv} ×2 双电芯" else null,
+        comment = if (settings.dualCell) (if (inEnglish) "raw=${info.rawVoltageMv} ×2 dual cell" else "raw=${info.rawVoltageMv} ×2 双电芯") else null,
     )
     lines += DebugLine(
         key = "power",
         value = String.format(Locale.US, "%.3f W", info.powerW),
-        comment = if (info.voltageUnsupported) "电压异常，数值不可信" else null,
+        comment = if (info.voltageUnsupported) ui("电压异常，数值不可信") else null,
         highlight = info.voltageUnsupported,
         valueColor = if (info.voltageUnsupported) CodeColors.Discharging else CodeColors.Number,
     )
@@ -306,7 +306,7 @@ private fun buildDebugLines(
         key = "currentUnit",
         value = "\"$unit\"",
         valueColor = CodeColors.String,
-        comment = if (settings.currentUnitMa) "仅显示换算，不影响记录" else null,
+        comment = if (settings.currentUnitMa) ui("仅显示换算，不影响记录") else null,
     )
     lines += DebugLine("level", "${info.levelPercent}%")
     lines += DebugLine(
@@ -333,7 +333,7 @@ private fun buildDebugLines(
     lines += DebugLine(
         key = "samples",
         value = "$sampleCount",
-        comment = "已记录 ${formatSpan(recordedMinutes)}",
+        comment = (if (inEnglish) "Recorded ${formatSpan(recordedMinutes)}" else "已记录 ${formatSpan(recordedMinutes)}"),
     )
     lines += DebugLine(
         key = "model",
@@ -360,7 +360,7 @@ private fun socModel(): String =
 
 /** 紧凑格式：1小时18分 / 23分钟（不带空格，给"已记录x小时"用）。 */
 fun formatSpan(minutes: Long): String = when {
-    minutes <= 0 -> "0分钟"
-    minutes >= 60 -> "${minutes / 60}小时${minutes % 60}分"
-    else -> "${minutes}分钟"
+    minutes <= 0 -> ui("0分钟")
+    minutes >= 60 -> (if (inEnglish) "${minutes / 60}h ${minutes % 60}m" else "${minutes / 60}小时${minutes % 60}分")
+    else -> (if (inEnglish) "${minutes} min" else "${minutes}分钟")
 }

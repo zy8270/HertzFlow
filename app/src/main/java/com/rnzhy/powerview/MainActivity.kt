@@ -1,11 +1,15 @@
 package com.rnzhy.powerview
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -37,8 +41,32 @@ import com.rnzhy.powerview.ui.theme.HertzFlowTheme
 
 class MainActivity : ComponentActivity() {
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    companion object {
+        private val launchHint = LaunchHintGate()
+        private const val CONFIRM_EXIT = "com.rnzhy.powerview.CONFIRM_EXIT"
+
+        fun closeRequest(context: Context): PendingIntent = PendingIntent.getActivity(
+            context, 73, Intent(context, MainActivity::class.java).setAction(CONFIRM_EXIT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private val headline by viewModels<HeadlineState>()
+    private var confirmExit by mutableStateOf(false)
+
+    override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLanguage.wrap(newBase))
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(CONFIRM_EXIT, confirmExit)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == CONFIRM_EXIT) {
+            headline.dismissHint()
+            confirmExit = true
+        }
         if (intent.action == "openSignal") Prefs.selectSignal()
     }
 
@@ -54,7 +82,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         Prefs.init(this)
-        if (savedInstanceState == null) Prefs.applyLaunchRecording()
+        confirmExit = savedInstanceState?.getBoolean(CONFIRM_EXIT) ?: (intent.action == CONFIRM_EXIT)
+        // 从通知请求关闭时保留当前记录选择，取消后继续原来的采集。
+        if (savedInstanceState == null && !confirmExit) {
+            Prefs.applyLaunchRecording()
+        }
+        if (launchHint.consume(savedInstanceState == null, intent.action == Intent.ACTION_MAIN &&
+                intent.hasCategory(Intent.CATEGORY_LAUNCHER))) {
+            headline.startHint(headlinePreferences().getBoolean(HIDE_HEADLINE_HINT, false))
+        }
         PowerRecorder.init(this)
         MiAccount.init(this)
         PlugManager.init(this)
@@ -117,6 +153,8 @@ class MainActivity : ComponentActivity() {
                         .background(CodeColors.Background)
                 ) {
                     PowerScreen(
+                        confirmExit = confirmExit,
+                        onExitDialogChange = { confirmExit = it },
                         onEnterAod = { signalDisplay = it; aodMode = true },
                         onOpenAccount = { accountOpen = true },
                         // 伪息屏 / 账号页盖住首页时，首页曲线必须停止响应：
@@ -189,6 +227,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        headline.dismissHint()
         PowerState.setAppForeground(false)
         super.onStop()
     }
@@ -196,6 +235,7 @@ class MainActivity : ComponentActivity() {
     /** 每次回到前台都确保采样服务活着（用户没主动停止时）。 */
     override fun onResume() {
         super.onResume()
+        SimPanels.refresh(this)
         if (!Prefs.settings.value.userStopped) {
             startSampling()
             SignalService.resumeIfEnabled(this)

@@ -2,7 +2,6 @@ package com.rnzhy.powerview
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -38,9 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -48,29 +44,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.ui.semantics.semantics
@@ -100,23 +83,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.rnzhy.powerview.ui.theme.CodeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /** 曲线数据快照。rawEnergy 是与 [samples] 同一窗口的原始记录积分（未乘显示系数）。 */
@@ -170,25 +147,24 @@ internal fun syncKeepAliveAfterToggle(context: Context) {
 
 private const val LIST_BATCH = 100
 
-/**
- * 列表表格总宽：时间 152 + 功率 66 + 电压 62 + 电流 74 + 温度 62 + 电量 56
- * 加上行内左右各 12 的内边距。表头与数据行共用同一个宽度，横向滚动才对得齐。
- */
-private val TABLE_WIDTH = 152.dp + 66.dp + 62.dp + 74.dp + 62.dp + 56.dp + 24.dp
+private val powerColumnWidths = listOf(152.dp, 66.dp, 62.dp, 74.dp, 62.dp, 56.dp)
+
 
 /** 列表展示间隔候选：1 秒（每条都展示）/ 5 秒 / 10 秒 / 30 秒 / 1 分钟。 */
-private val ListIntervals = listOf(
-    "1秒" to 1_000L,
-    "5秒" to 5_000L,
-    "10秒" to 10_000L,
-    "30秒" to 30_000L,
-    "1分" to 60_000L,
-    "5分" to 5 * 60_000L,
-    "10分" to 10 * 60_000L,
+private val ListIntervals get() = listOf(
+    ui("1秒") to 1_000L,
+    ui("5秒") to 5_000L,
+    ui("10秒") to 10_000L,
+    ui("30秒") to 30_000L,
+    ui("1分") to 60_000L,
+    ui("5分") to 5 * 60_000L,
+    ui("10分") to 10 * 60_000L,
 )
 
 @Composable
 internal fun PowerScreen(
+    confirmExit: Boolean,
+    onExitDialogChange: (Boolean) -> Unit,
     onEnterAod: (androidx.compose.runtime.State<SignalReadout>?) -> Unit,
     onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier,
@@ -204,20 +180,28 @@ internal fun PowerScreen(
     val ctx = LocalContext.current
     val settings by Prefs.settings.collectAsState()
     val signalSelected = settings.signalSelected
+    val chartPrefs = remember(ctx) { ctx.getSharedPreferences("signal_chart", 0) }
+    val slots by SimPanels.slots.collectAsState()
+    var preferredTab by remember(chartPrefs) { mutableIntStateOf(chartPrefs.getInt("tab", 0).coerceIn(0, 3)) }
+    val signalTab = slots.visibleSignalTab(preferredTab)
+    val panelScroll = rememberLazyListState()
     var signalGps by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(SignalService.recording.value && SignalService.coordinates)
     }
     val signalPermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        SimPanels.refresh(ctx)
         SignalService.resumeIfEnabled(ctx, signalGps)
     }
-    val toggleSignal = {
+    val toggleSignal: (Int) -> Unit = { tab ->
+        val enable = !SignalService.isRecording(tab)
+        Prefs.setSignalRecording(tab, enable)
+        if (!enable && tab == 3) signalGps = false
         if (SignalService.recording.value) {
-            SignalService.stop(ctx)
-            signalGps = false
+            SignalService.syncSessions(signalGps)
+            if (Prefs.settings.value.recordSignal != true) SignalService.stop(ctx)
         } else {
-            Prefs.setRecordSignal(true)
             when {
                 !ctx.allowed(android.Manifest.permission.ACCESS_FINE_LOCATION) ->
                     signalPermissions.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -247,7 +231,7 @@ internal fun PowerScreen(
      * - 服务整个没在跑（通知栏「停止」/被系统杀掉）→ 两条路都算停止；
      * - **本机电池**关掉记录开关只停落盘，实时功率照常读、照常刷新，
      *   所以它仍算"在采集"，显示实时预览，仍可点进伪息屏；
-     * - **插座**关掉记录胶囊就真的不再发任何请求，也没有实时读数了，算停止。
+     * - **插座**停录后仅同步开关，不采集功率。
      */
     val activeSampling = running && (activePlug == null || activePlug.did !in settings.disabledPlugs)
     val recordingEnabled = activePlug?.let { it.did !in settings.disabledPlugs } ?: settings.recordBattery
@@ -258,6 +242,21 @@ internal fun PowerScreen(
     }
 
     val sourceId = activePlug?.did
+    val listVisibility = rememberListVisibility(powerHeadlineKey(sourceId))
+    val supported = if (activePlug == null) Metric.Togglable.toSet() else plugProfiles[activePlug.did].extraMetrics()
+    val visibility = rememberCurveVisibility(powerHeadlineKey(sourceId))
+    val candidates = Metric.Togglable.filter { it in supported && it.name !in visibility.hidden }
+    val chartMetrics = settings.metrics.intersect(candidates.toSet())
+    val visibilityButton: @Composable () -> Unit = {
+        if (supported.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            visibility.Button(supported.associate { it.name to (it.label + " " + it.unit) })
+        }
+    }
+    val panels = remember(plugDevices, inEnglish, settings.homeOrder, slots) {
+        homePanels(plugDevices, settings.homeOrder, slots)
+    }
+    val currentPanel = selectedPanel(panels, signalSelected, signalTab, sourceId)
     val visible = foreground && !chartObscured && !signalSelected
     // 只观察选中设备。其它插座写入时不应触发当前图表和列表的磁盘查询。
     val sourceVersion by produceState(0, sourceId, visible) {
@@ -275,7 +274,7 @@ internal fun PowerScreen(
         { target: Boolean ->
             screenScope.launch {
                 if (!PlugManager.setSwitch(plug.did, target)) {
-                    Toast.makeText(ctx, "开关指令失败", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, ui("开关指令失败"), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -287,6 +286,23 @@ internal fun PowerScreen(
     var panOffsetMs by remember(sourceId) { mutableLongStateOf(0L) }
     var recordsGeneration by remember { mutableIntStateOf(0) }
     var drawerOpen by remember { mutableStateOf(false) }
+    if (confirmExit) {
+        AlertDialog(
+            onDismissRequest = { onExitDialogChange(false) },
+            containerColor = CodeColors.PanelAlt,
+            title = { Text(ui("关闭赫兹律动？")) },
+            text = { Text(ui("将停止所有记录并隐藏悬浮窗。保活和自启动将暂停，直到下次手动打开应用。")) },
+            dismissButton = {
+                TextButton(onClick = { onExitDialogChange(false) }) { Text(ui("取消")) }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onExitDialogChange(false)
+                    ChargingPowerService.stop(ctx)
+                }) { Text(ui("关闭")) }
+            },
+        )
+    }
     // 日志默认折叠，把首屏留给图表和时间轴；切换视图时保留用户的展开状态。
     var debugExpanded by remember { mutableStateOf(false) }
 
@@ -384,11 +400,11 @@ internal fun PowerScreen(
     val chartHint = when {
         // 锁在历史里：曲线定死不动；时限内看数据会重置计时，超时解锁才回最新
         locked && panOffsetMs > 0L && settings.autoRestore != AutoRestore.NEVER ->
-            "已锁定 · 看数据重置计时 · 超时解锁回实时"
-        locked -> "已锁定 · 滑动读数"
-        settings.autoRestore == AutoRestore.NEVER -> "← 拖动查看历史 · 双指缩放 →"
-        panOffsetMs > 0L -> "${settings.autoRestore.minutes} 分钟无操作回到实时"
-        else -> "← 拖动查看历史 · 双指缩放 →"
+            ui("已锁定 · 看数据重置计时 · 超时解锁回实时")
+        locked -> ui("已锁定 · 滑动读数")
+        settings.autoRestore == AutoRestore.NEVER -> ui("← 拖动查看历史 · 双指缩放 →")
+        panOffsetMs > 0L -> (if (inEnglish) "Live after ${settings.autoRestore.minutes} min idle" else "${settings.autoRestore.minutes} 分钟无操作回到实时")
+        else -> ui("← 拖动查看历史 · 双指缩放 →")
     }
 
     /**
@@ -474,6 +490,20 @@ internal fun PowerScreen(
         }
     }
 
+    fun pickPanel(panel: HomePanel) {
+            val tab = panel.page?.tab
+            if (tab == null) {
+                Prefs.setMiActiveDid(panel.did)
+            } else {
+                preferredTab = tab
+                chartPrefs.edit().putInt("tab", tab).apply()
+                if (!signalSelected) {
+                    Prefs.selectSignal()
+                    SignalService.resumeIfEnabled(ctx, signalGps)
+                }
+            }
+    }
+
     Box(modifier.fillMaxSize().background(CodeColors.Background)) {
         RightSideDrawer(
             open = drawerOpen,
@@ -496,20 +526,25 @@ internal fun PowerScreen(
                 )
             },
         ) {
-            Column(Modifier.fillMaxSize().background(CodeColors.Background)) {
+            PanelSwipeColumn(
+                Modifier.fillMaxSize().background(CodeColors.Background),
+                enabled = chartInteractive && !confirmExit, panels = panels, selected = currentPanel,
+                onPick = ::pickPanel,
+            ) {
                 PowerTopBar(
-                    // 标题 = 当前设备名 + 采样通道小标签（LAN / 云端 / 离线）。
-                    // 纯文字展示，不是选择器；设备切换仍在下面那行「设备：xx ▾」。
-                    title = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "本机电池",
-                    titleTag = if (signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport },
+                    title = currentPanel.label,
+                    titleTag = if (signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport?.let(::ui) },
                     titleTagColor = when (plugLive?.transport) {
                         "LAN" -> CodeColors.Charging
                         "云端" -> CodeColors.Type
                         "离线" -> CodeColors.Discharging
                         else -> CodeColors.TextDim
                     },
+                    onExitClick = { onExitDialogChange(true) },
                     onSettingsClick = { drawerOpen = true },
                     onAccountClick = onOpenAccount,
+                    viewMode = settings.viewMode,
+                    onViewModeChange = Prefs::setViewMode,
                     // accountVersion 参与 key 语义：登录/登出后 accountActive 才会刷新
                     accountActive = remember(accountVersion) { MiAccount.loggedIn() },
                 )
@@ -530,73 +565,40 @@ internal fun PowerScreen(
                         .padding(horizontal = 16.dp),
                 ) {
                     val sourceRow: @Composable () -> Unit = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f).padding(end = 8.dp)) {
-                                SourceDropdown(
-                                    label = if (signalSelected) "信号采集" else activePlug?.let { it.name.ifEmpty { it.model } } ?: "本机电池",
-                                    plugs = plugDevices,
-                                    liveMap = plugLiveMap,
-                                    selectedDid = activePlug?.did ?: "",
-                                    onSelect = { did -> Prefs.setMiActiveDid(did) },
-                                    signalSelected = signalSelected,
-                                    onSelectSignal = {
-                                        Prefs.selectSignal()
-                                        SignalService.resumeIfEnabled(ctx, signalGps)
-                                    },
-                                    onToggleSignal = toggleSignal,
-                                    batteryRecording = settings.recordBattery,
-                                    isPlugRecording = { did -> did !in settings.disabledPlugs },
-                                    onToggleBattery = { toggleRecordingFor(null) },
-                                    onTogglePlug = { did -> toggleRecordingFor(did) },
-                                )
-                            }
-                            SegmentedToggle(
-                                options = listOf("曲线", "列表"),
-                                selectedIndex = if (settings.viewMode == ViewMode.CHART) 0 else 1,
-                                onSelect = {
-                                    Prefs.setViewMode(if (it == 0) ViewMode.CHART else ViewMode.LIST)
-                                },
-                            )
-                        }
+                        PanelSelector(
+                            panels = panels, selected = currentPanel, scroll = panelScroll,
+                            settings = settings, live = plugLiveMap,
+                            onPick = ::pickPanel,
+                            onToggleSignal = toggleSignal,
+                            onTogglePower = { toggleRecordingFor(it) },
+                        )
                     }
                     if (signalSelected) {
-                        SignalHome(sourceRow, settings, interactive = chartInteractive, gps = signalGps,
-                            onGpsChange = { signalGps = it }, onToggleRecording = toggleSignal, onEnterAod = onEnterAod)
+                        SignalHome(sourceRow, settings, tab = signalTab, interactive = chartInteractive, gps = signalGps,
+                            onGpsChange = { signalGps = it }, onToggleRecording = { toggleSignal(signalTab) },
+                            onEnterAod = onEnterAod)
                     } else {
-                        RecordingStatusRow(
-                            status = when {
-                                !activeSampling -> "设备已停止记录"
-                                recordingEnabled -> "● 采样中 · 点按息屏展示 · 长按选指标"
-                                else -> "实时预览 · 点按息屏展示 · 长按选指标"
-                            },
-                            recording = recordingEnabled,
-                            onToggle = { toggleRecordingFor(sourceId) },
-                        )
-
-                        val supported = if (activePlug == null) Metric.Togglable.toSet()
-                            else plugProfiles[activePlug.did].extraMetrics()
                         val last = chartData.latestSample
                         PowerReadout(sourceId, supported, false, { if (activeSampling) onEnterAod(null) }, { metric ->
                             if (activePlug == null) batteryValue(liveInfo, scale, metric)
-                            else plugValue(plugLive, last, metric)
+                            else if (activeSampling) plugValue(plugLive, last, metric) else null
                         }) { reading, gestures ->
                             val on = if (activePlug == null) liveInfo?.isCharging else plugLive?.switchOn ?: last?.charging
                             val status = if (activePlug == null) liveInfo?.label.orEmpty()
-                                else when (on) { true -> "已通电"; false -> "已断电"; null -> "" }
-                            val tint = when {
-                                on == null -> CodeColors.TextDim
-                                !on -> CodeColors.Discharging
-                                activePlug == null -> CodeColors.Charging
-                                else -> CodeColors.PowerLine
-                            }
-                            Column(gestures.fillMaxWidth().padding(vertical = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                BigPowerNumber(reading.text, reading.unit)
-                                Spacer(Modifier.height(2.dp))
-                                Text(listOf(reading.label, status).filter { it.isNotBlank() }.joinToString(" · "),
-                                    color = motionColor(tint), fontSize = 12.sp, maxLines = 1)
-                            }
+                                else when (on) { true -> ui("已通电"); false -> ui("已断电"); null -> "" }
+                            HomeReadout(reading.copy(label = "${reading.label} ${reading.unit}"), status, gestures)
                         }
+
+                        RecordingStatusRow(
+                            status = when {
+                                !activeSampling -> ui("设备已停止记录")
+                                recordingEnabled -> ui("● 采样中 · 点按息屏展示 · 长按选指标")
+                                else -> ui("实时预览 · 点按息屏展示 · 长按选指标")
+                            },
+                            recording = recordingEnabled,
+                            onToggle = { toggleRecordingFor(sourceId) },
+                            centerOnReadout = !activeSampling,
+                        )
 
                         Spacer(Modifier.height(8.dp))
 
@@ -615,14 +617,14 @@ internal fun PowerScreen(
                             key(sourceId, recordsGeneration) {
                                 when (settings.viewMode) {
                                     ViewMode.CHART -> {
-                                        val chartMetrics = settings.metrics intersect supported
                                         ChartCard(
                                             data = chartData,
                                             windowMs = windowMs,
                                             scale = if (activePlug == null) scale else DisplayScale.Identity,
                                             metrics = chartMetrics,
-                                            metricCandidates = Metric.Togglable.filter { it in supported },
-                                            recordedText = "已记录${formatSpan(chartData.spanMinutes)}",
+                                            metricCandidates = candidates,
+                                            visibilityButton = visibilityButton,
+                                            recordedText = (if (inEnglish) "Recorded ${formatSpan(chartData.spanMinutes)}" else "已记录${formatSpan(chartData.spanMinutes)}"),
                                             plugSource = activePlug != null,
                                             interactive = chartInteractive,
                                             plugSwitchOn = plugLive?.switchOn,
@@ -652,6 +654,7 @@ internal fun PowerScreen(
                                     }
 
                                     ViewMode.LIST -> SampleList(
+                                        visibility = listVisibility,
                                         version = sourceVersion,
                                         scale = if (activePlug == null) scale else DisplayScale.Identity,
                                         unitMa = settings.currentUnitMa && activePlug == null,
@@ -706,9 +709,8 @@ internal fun PowerScreen(
                 data = chartData,
                 windowMs = windowMs,
                 scale = if (activePlug == null) scale else DisplayScale.Identity,
-                metrics = if (activePlug == null) settings.metrics else {
-                    settings.metrics intersect plugProfiles[activePlug.did].extraMetrics()
-                },
+                metrics = chartMetrics,
+                visibilityButton = visibilityButton,
                 plugSource = activePlug != null,
                 panOffsetMs = panOffsetMs,
                 locked = locked,
@@ -745,6 +747,7 @@ internal fun PowerScreen(
                 onExit = { listFullscreen = false },
             ) {
                 SampleList(
+                    visibility = listVisibility,
                     version = sourceVersion,
                     scale = if (activePlug == null) scale else DisplayScale.Identity,
                     unitMa = settings.currentUnitMa && activePlug == null,
@@ -816,6 +819,7 @@ private fun ChartFullscreen(
     windowMs: Long,
     scale: DisplayScale,
     metrics: Set<Metric>,
+    visibilityButton: @Composable () -> Unit,
     plugSource: Boolean,
     panOffsetMs: Long,
     locked: Boolean,
@@ -909,6 +913,7 @@ private fun ChartFullscreen(
                     onSelect = onWindowSelect,
                     square = true,
                 )
+                visibilityButton()
             }
             Spacer(Modifier.height(4.dp))
 
@@ -976,7 +981,7 @@ internal fun RecordingStatusRow(
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val pill = toggle.measure(loose)
         val width = constraints.maxWidth
-        // 信号页与大数字共用中线，左右对称留出按钮宽度，避免计时文字随按钮移动。
+        // 居中时与大数字共用中线，左右对称留出按钮宽度，避免计时文字随按钮移动。
         val reserved = if (centerOnReadout) 2 * (pill.width + 4.dp.roundToPx()) else pill.width
         val text = label.measure(loose.copy(maxWidth = (width - reserved).coerceAtLeast(0)))
         val height = maxOf(text.height, pill.height, constraints.minHeight)
@@ -988,323 +993,13 @@ internal fun RecordingStatusRow(
     }
 }
 
-/**
- * 84 sp 的功率大数字 + 右侧单位。
- *
- * **上下留白必须靠 `includeFontPadding = false` + `lineHeight = fontSize` 收掉**：
- * 默认行盒用的是字体 ascent/descent，数字只有字形那么高，行盒上下会各留一大截
- * 看不见的空隙，于是"上排文字到数字"看着比"数字到下排文字"宽一截（用户实测差
- * 约 15 px）。关掉字体自带留白、把行高压到字号后，行盒几乎贴着字形，
- * 上下间距才能靠 `padding` / `Spacer` 精确控制，两种数据源共用同一套数值。
- */
-@Composable
-private fun BigPowerNumber(display: String, unit: String) {
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val size = powerTextSize(display, maxWidth - 28.dp, 84)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = display,
-                color = CodeColors.Text,
-                fontSize = size,
-                fontWeight = FontWeight.Light,
-                letterSpacing = 0.sp,
-                lineHeight = size,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
-                style = TextStyle(
-                    fontFeatureSettings = "tnum",
-                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-                ),
-            )
-            Text(
-                text = unit,
-                color = CodeColors.TextDim,
-                fontSize = 17.sp,
-                modifier = Modifier.padding(start = 3.dp).alignByBaseline(),
-            )
-        }
-    }
-}
-
-/**
- * 数据源下拉：`设备：xx ▾`，点开后**和按钮连成一块**。
- *
- * 用 `DropdownMenu` 做不到"面板和按钮共用背景、背景等宽"——它的容器有自己
- * 的内边距和宽度，圆角也和按钮对不上。所以这里自己画：
- * - 未展开：一个圆角 8dp 的胶囊按钮；
- * - 展开：按钮的**下圆角收成 0**，紧贴下面一块同宽的面板，面板**只有下圆角**（8dp），
- *   两者背景同色（[CodeColors.PanelAlt]），视觉上就是一个从上往下拉出来的整体。
- *
- * 面板用 `Popup` 画，才能盖住下面的内容；偏移量只让出按钮自身高度
- * （`Popup` 的 offset 相对父布局节点，不是屏幕坐标，别再叠一次绝对位置）。
- */
-@Composable
-private fun SourceDropdown(
-    label: String,
-    plugs: List<MiDevice>,
-    liveMap: Map<String, PlugLive>,
-    selectedDid: String,
-    onSelect: (String) -> Unit,
-    /** 本机电池是否在记录。 */
-    batteryRecording: Boolean,
-    signalSelected: Boolean,
-    onSelectSignal: () -> Unit,
-    onToggleSignal: () -> Unit,
-    /** 某台插座是否在记录。 */
-    isPlugRecording: (String) -> Boolean,
-    onToggleBattery: () -> Unit,
-    onTogglePlug: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val progress by animateFloatAsState(if (expanded) 1f else 0f, tween(240), label = "sourceReveal")
-    val menuShowing = expanded || progress > 0f
-    var anchorHeight by remember { mutableIntStateOf(0) }
-    val radius = 8.dp
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val nameStyle = remember {
-        TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-    }
-    val pillTextStyle = remember { TextStyle(fontSize = 11.sp) }
-
-    // 展开后的宽度：必须放得下「状态点 + 设备名 + 右侧记录胶囊」。
-    // 收起时回到按钮自身宽度（用户要求：不够宽就按实际情况加宽，收起时恢复）。
-    val expandedWidthDp = remember(plugs, density, measurer) {
-        // 胶囊宽度 = 点 6 + 间距 4 + 文字 + 左右内边距 16
-        val pillText = maxOf(
-            measurer.measure("记录中", pillTextStyle).size.width,
-            measurer.measure("已停止", pillTextStyle).size.width,
-        )
-        val pillW = with(density) { pillText.toDp() } + 26.dp
-        // 行内容 = 状态点 7 + 间距 7 + 设备名，再加左右内边距与胶囊之间的间隔
-        val widestName = (plugs.map { it.name.ifEmpty { it.model } } + listOf("信号采集", "本机电池"))
-            .maxOfOrNull { measurer.measure(it, nameStyle).size.width } ?: 0
-        // 左边距 10 + 点 7 + 点后 7 + 名字 + 间隔 12 + 胶囊 + 右边距 8
-        val rowW = with(density) { widestName.toDp() } + 14.dp + pillW + 49.dp
-        rowW
-    }
-
-    val compact = remember(label, density, measurer) {
-        val prefix = measurer.measure("设备：", TextStyle(fontSize = 12.sp)).size.width
-        val name = measurer.measure(label, nameStyle).size.width
-        with(density) { prefix.toDp() + minOf(150.dp, name.toDp()) + 42.dp }
-    }
-    BoxWithConstraints {
-        val fullWidth = maxOf(compact, expandedWidthDp).coerceAtMost(maxWidth)
-        // 按钮与独立弹窗共享宽度，不经过布局回调再传递下一帧的尺寸。
-        val width by animateDpAsState(
-            if (expanded) fullWidth else compact.coerceAtMost(maxWidth), tween(240), label = "sourceWidth")
-        Row(
-            Modifier
-                .onSizeChanged { anchorHeight = it.height }
-                .width(width)
-                // 展开时下圆角归零，和面板无缝拼接
-                .clip(
-                    RoundedCornerShape(
-                        topStart = radius,
-                        topEnd = radius,
-                        bottomStart = if (menuShowing) 0.dp else radius,
-                        bottomEnd = if (menuShowing) 0.dp else radius,
-                    )
-                )
-                .background(CodeColors.PanelAlt)
-                .clickable(
-                    onClick = { expanded = !expanded },
-                )
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = "设备：", color = CodeColors.TextDim, fontSize = 12.sp, maxLines = 1)
-            Text(
-                text = label,
-                color = CodeColors.Text,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                // 展开时把剩余宽度都让给设备名，让按钮和面板严格等宽
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = Icons.Filled.ArrowDropDown,
-                contentDescription = "切换设备",
-                tint = CodeColors.TextDim,
-                modifier = Modifier
-                    .size(18.dp)
-                    .turnTo(if (expanded) 180f else 0f),
-            )
-        }
-
-        if (menuShowing) {
-            val maxMenuHeight = LocalConfiguration.current.screenHeightDp.dp * 0.45f
-            androidx.compose.ui.window.Popup(
-                // Popup 的 offset 是相对**父布局节点**（这个 Box）的，不是屏幕坐标；
-                // 父节点本身就在 anchor 处，所以只往下让出按钮高度即可。
-                offset = IntOffset(0, anchorHeight),
-                onDismissRequest = { expanded = false },
-                properties = androidx.compose.ui.window.PopupProperties(
-                    focusable = true,
-                    dismissOnClickOutside = true,
-                    dismissOnBackPress = true,
-                ),
-            ) {
-                // 浮层按最终宽度测量，逐帧揭开内容，避免文字和记录按钮在动画中换行。
-                Box(Modifier.width(fullWidth)) {
-                    Column(
-                        Modifier
-                            .width(width)
-                            .clip(RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
-                            .layout { measurable, constraints ->
-                                val child = measurable.measure(constraints)
-                                layout(child.width, (child.height * progress).roundToInt().coerceAtLeast(1)) {
-                                    child.placeRelative(0, 0)
-                                }
-                            }
-                            .wrapContentWidth(Alignment.Start, unbounded = true)
-                            .width(fullWidth)
-                            .heightIn(max = maxMenuHeight)
-                            .background(CodeColors.PanelAlt)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        val recordingSignal by SignalService.recording.collectAsState()
-                        MenuRow(
-                            text = "信号采集",
-                            selected = signalSelected,
-                            recording = recordingSignal,
-                            onToggleRecording = onToggleSignal,
-                            onClick = {
-                                expanded = false
-                                onSelectSignal()
-                            },
-                        )
-                        MenuRow(
-                            text = "本机电池",
-                            selected = !signalSelected && selectedDid.isEmpty(),
-                            recording = batteryRecording,
-                            onToggleRecording = onToggleBattery,
-                            onClick = {
-                                expanded = false
-                                onSelect("")
-                            },
-                        )
-                        plugs.forEach { plug ->
-                            val online = liveMap[plug.did]?.transport?.let { it != "离线" } ?: false
-                            MenuRow(
-                                text = plug.name.ifEmpty { plug.model },
-                                selected = !signalSelected && plug.did == selectedDid,
-                                dotColor = if (online) CodeColors.Charging
-                                else CodeColors.TextDim.copy(alpha = 0.5f),
-                                recording = isPlugRecording(plug.did),
-                                onToggleRecording = { onTogglePlug(plug.did) },
-                                onClick = {
-                                    expanded = false
-                                    onSelect(plug.did)
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 数据源面板里的一行：左侧设备名（点了切换曲线数据源），
- * 右侧是这台设备自己的**记录开关胶囊**（点了只切记录，不切换数据源）。
- *
- * 关掉某台设备的记录后就不再对外发网络请求，所以这个胶囊就是省电开关；
- * 它只表达这台设备，不再是全局开关（全局那套已挪到通知栏「停止」）。
- */
-@Composable
-private fun MenuRow(
-    text: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    dotColor: Color? = null,
-    recording: Boolean = true,
-    onToggleRecording: (() -> Unit)? = null,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(
-                onClick = onClick,
-            )
-            .heightIn(min = 36.dp)
-            .padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (dotColor != null) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(motionColor(dotColor)),
-            )
-            Spacer(Modifier.width(7.dp))
-        }
-        Text(
-            text = text,
-            color = motionColor(if (selected) CodeColors.PowerLine else CodeColors.Text),
-            fontSize = 12.5.sp,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
-        if (onToggleRecording != null) {
-            Spacer(Modifier.width(12.dp))
-            RecordingPill(recording = recording, onToggle = onToggleRecording)
-        }
-    }
-}
-
-@Composable
-private fun SegmentedToggle(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-) {
-    val position by animateFloatAsState(selectedIndex.toFloat(), tween(PANEL_MS), label = "viewMode")
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(CodeColors.PanelAlt)
-            .padding(2.dp)
-            .selectableGroup()
-            .drawBehind {
-                val width = size.width / options.size
-                drawRoundRect(
-                    CodeColors.Accent,
-                    topLeft = Offset(width * position, 0f),
-                    size = Size(width, size.height),
-                    cornerRadius = CornerRadius(6.dp.toPx()),
-                )
-            },
-    ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            Text(
-                text = label,
-                color = motionColor(if (selected) Color.White else CodeColors.TextDim),
-                fontSize = 12.sp,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .selectable(selected, role = Role.Tab, onClick = { onSelect(index) })
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-            )
-        }
-    }
-}
-
 @Composable
 private fun ChartCard(
     data: ChartData,
     windowMs: Long,
     scale: DisplayScale,
     metrics: Set<Metric>,
+    visibilityButton: @Composable () -> Unit,
     metricCandidates: List<Metric>,
     /** 记录时长文字（"已记录1小时20分"），显示在卡片左上角。 */
     recordedText: String,
@@ -1388,18 +1083,20 @@ private fun ChartCard(
                 hint = hint,
                 interactive = interactive,
             )
-            Spacer(Modifier.height(10.dp))
-            // 指标勾选 + 当前值：功率常驻不在此列，可勾选电量/电压/电流/温度
-            MetricToggles(
-                selected = metrics,
-                candidates = metricCandidates,
-                // 实时显示最新原始记录，避免长窗口的分桶均值冒充当前电流。
-                current = data.latestSample?.takeIf {
-                    panOffsetMs == 0L && it.timestamp in data.timeline.startMs..data.timeline.endMs
-                } ?: data.samples.lastOrNull(),
-                scale = scale,
-                onToggle = { Prefs.toggleMetric(it) },
-            )
+            if (metricCandidates.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                // 指标勾选 + 当前值：功率常驻不在此列，可勾选电量/电压/电流/温度
+                MetricToggles(
+                    selected = metrics,
+                    candidates = metricCandidates,
+                    // 实时显示最新原始记录，避免长窗口的分桶均值冒充当前电流。
+                    current = data.latestSample?.takeIf {
+                        panOffsetMs == 0L && it.timestamp in data.timeline.startMs..data.timeline.endMs
+                    } ?: data.samples.lastOrNull(),
+                    scale = scale,
+                    onToggle = { Prefs.toggleMetric(it) },
+                )
+            }
             Spacer(Modifier.height(8.dp))
             // 控制条：左「时间窗口 ⌄」+ 右「锁定 / 全屏」。
             // 位置在指标按钮**下方**（原来挤在曲线上方，和指标按钮分处两行很乱），
@@ -1412,6 +1109,7 @@ private fun ChartCard(
                     windowMs = windowMs,
                     onSelect = onWindowSelect,
                 )
+                visibilityButton()
                 Spacer(Modifier.weight(1f))
                 // 通断电按钮在锁定左边（用户要求）。**电池源下整个不渲染**——
                 // 本机电池没有可控制的开关，放一个灰按钮只会让人以为它坏了。
@@ -1446,6 +1144,7 @@ private fun EmptyHint(text: String) {
 /** 新记录只更新列表头。下拉分页独立追加，不会覆盖在查询期间到达的新数据。 */
 @Composable
 private fun SampleList(
+    visibility: FieldVisibility,
     version: Int,
     scale: DisplayScale,
     unitMa: Boolean,
@@ -1459,6 +1158,11 @@ private fun SampleList(
     /** 表头最左侧的额外控件（全屏时放返回 v 标，跟着表格走而不是压在通知栏上）。 */
     headerLeading: (@Composable () -> Unit)? = null,
 ) {
+    val columns = powerColumns(plugDid != null, unitMa)
+    val ids = columns.keys.toList()
+    val shown = visibleFields(ids, visibility.hidden)
+    val indices = ids.indices.filter { ids[it] in shown }
+    val tableWidth = indices.fold(24.dp) { sum, i -> sum + powerColumnWidths[i] }
     val display = remember(plugDid, intervalMs) { mutableStateListOf<PowerSample>() }
     var reachedOldest by remember(plugDid, intervalMs) { mutableStateOf(false) }
     val listState = key(plugDid, intervalMs) { rememberLazyListState() }
@@ -1538,22 +1242,17 @@ private fun SampleList(
                 Row(
                     Modifier
                         .weight(1f)
-                        .horizontalScroll(hScroll)
+                        .excludePanelSwipe().horizontalScroll(hScroll)
                         .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ListHeaderCell("时间", 152.dp)
-                    ListHeaderCell("功率 W", 66.dp)
-                    ListHeaderCell("电压 V", 62.dp)
-                    ListHeaderCell(if (unitMa) "电流 mA" else "电流 uA", 74.dp)
-                    ListHeaderCell("温度 °C", 62.dp)
-                    ListHeaderCell(if (plugDid != null) "开关" else "电量 %", 56.dp)
+                    indices.forEach { i -> ListHeaderCell(columns.getValue(ids[i]), powerColumnWidths[i]) }
                 }
             }
             HorizontalDivider(color = CodeColors.Border.copy(alpha = 0.5f))
             if (display.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (reachedOldest) EmptyHint("暂无记录")
+                    if (reachedOldest) EmptyHint(ui("暂无记录"))
                 }
             } else {
                 // LazyColumn 不能直接套 horizontalScroll（不同轴嵌套会让它的高度
@@ -1563,59 +1262,28 @@ private fun SampleList(
                     Modifier
                         .weight(1f)
                         .padding(start = if (headerLeading != null) ChartControlHeight + 6.dp else 0.dp)
-                        .horizontalScroll(hScroll),
+                        .excludePanelSwipe().horizontalScroll(hScroll),
                 ) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.width(TABLE_WIDTH),
+                    modifier = Modifier.width(tableWidth),
                 ) {
                         items(display, key = { bucketStart(it.timestamp) }) { sample ->
                             Row(
                                 Modifier.padding(horizontal = 12.dp, vertical = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ListCell(fmt.format(Date(sample.timestamp)), 152.dp, CodeColors.TextDim)
-                                ListCell(
-                                    String.format(Locale.US, "%.2f", sample.powerW(scale)),
-                                    66.dp,
-                                    CodeColors.metricUiColor(Metric.POWER, plugDid != null || sample.charging),
-                                    bold = true,
-                                )
-                                ListCell(
-                                    if (sample.rawVoltageMv == PowerSample.UNSUPPORTED) "--"
-                                    else String.format(Locale.US, "%.3f", sample.voltageMv(scale) / 1000f),
-                                    62.dp,
-                                    CodeColors.VoltageLine,
-                                )
-                                val currentText = if (sample.currentUa == PowerSample.UNSUPPORTED) {
-                                    "--"
-                                } else if (unitMa) {
-                                    String.format(Locale.US, "%.1f", sample.absCurrentUa(scale) / 1000f)
-                                } else {
-                                    String.format(Locale.US, "%.0f", sample.absCurrentUa(scale))
-                                }
-                                ListCell(currentText, 74.dp, CodeColors.CurrentLine)
-                                ListCell(
-                                    if (sample.temperatureC.isNaN()) "--"
-                                    else String.format(Locale.US, "%.1f", sample.temperatureC),
-                                    62.dp,
-                                    CodeColors.TemperatureLine,
-                                )
-                                if (plugDid != null) {
-                                    // 插座数据源：末列显示开关状态（记录里就是开关位）
-                                    ListCell(
-                                        if (sample.charging) "开" else "关",
-                                        56.dp,
-                                        if (sample.charging) CodeColors.Charging else CodeColors.TextDim,
-                                        bold = true,
-                                    )
-                                } else {
-                                    ListCell(
-                                        if (sample.levelPercent < 0) "--"
-                                        else sample.levelPercent.toString(),
-                                        56.dp,
-                                        CodeColors.TextDim,
-                                    )
+                                val cells = sample.tableCells(fmt, scale, unitMa, plugDid != null)
+                                indices.forEach { i ->
+                                    val color = when (i) {
+                                        1 -> CodeColors.metricUiColor(Metric.POWER, plugDid != null || sample.charging)
+                                        2 -> CodeColors.VoltageLine
+                                        3 -> CodeColors.CurrentLine
+                                        4 -> CodeColors.TemperatureLine
+                                        5 -> if (plugDid != null && sample.charging) CodeColors.Charging else CodeColors.TextDim
+                                        else -> CodeColors.TextDim
+                                    }
+                                    ListCell(cells[i], powerColumnWidths[i], color, bold = i == 1 || (i == 5 && plugDid != null))
                                 }
                             }
                             HorizontalDivider(color = CodeColors.Border.copy(alpha = 0.4f))
@@ -1625,15 +1293,15 @@ private fun SampleList(
                             // 居中会显得和上面的数据列错位
                             Text(
                                 text = if (reachedOldest) {
-                                    "已到最早的记录"
+                                    ui("已到最早的记录")
                                 } else {
-                                    "继续下滑加载更早的记录…"
+                                    ui("继续下滑加载更早的记录…")
                                 },
                                 color = CodeColors.Comment,
                                 fontSize = 9.5.sp,
                                 textAlign = TextAlign.Start,
                                 modifier = Modifier
-                                    .width(TABLE_WIDTH)
+                                    .width(tableWidth)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
@@ -1642,13 +1310,18 @@ private fun SampleList(
             }
             // 展示间隔：改成和曲线一样的时间选择器（折叠下拉），右下角是全屏按钮。
             // 原来是七个并排 chip，加了 5分/10分 之后一行放不下，也容易点错。
-            SampleListControls(intervalMs, fullscreen, if (fullscreen) onExitFullscreen else onRequestFullscreen)
+            SampleListControls(intervalMs, fullscreen, visibility, columns, {
+                PowerTable(plugDid, scale, unitMa, intervalMs).onlyColumns(indices)
+            }, if (fullscreen) onExitFullscreen else onRequestFullscreen)
         }
     }
 }
 
 @Composable
-internal fun SampleListControls(intervalMs: Long, fullscreen: Boolean, onToggleFullscreen: () -> Unit) {
+internal fun SampleListControls(
+    intervalMs: Long, fullscreen: Boolean, visibility: FieldVisibility, columns: Map<String, String>,
+    table: () -> ListTable, onToggleFullscreen: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1661,7 +1334,11 @@ internal fun SampleListControls(intervalMs: Long, fullscreen: Boolean, onToggleF
             onSelect = { Prefs.setListInterval(it) },
             options = ListIntervals,
         )
+        Spacer(Modifier.width(6.dp))
+        visibility.Button(columns)
         Spacer(Modifier.weight(1f))
+        ListExportButton(table)
+        Spacer(Modifier.width(6.dp))
         FullscreenButton(
             fullscreen = fullscreen,
             onToggle = onToggleFullscreen,
@@ -1712,28 +1389,13 @@ private fun SettingsPanel(
     val context = LocalContext.current
     var showMaHint by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
     var showAutoRestorePicker by remember { mutableStateOf(false) }
     var permissionDialog by remember { mutableStateOf<OverlayPermissionCase?>(null) }
     // 「检查更新」手动入口：检查中禁用重复点击
     var checkingUpdate by remember { mutableStateOf(false) }
     val currentVersion = remember(context) { appVersionName(context) }
 
-    // 数据导出：导出中置位后按钮文字变「导出中…」；旧系统需要存储权限
-    val exportScale = remember(settings.dualCell, settings.currentUnitMa) {
-        DisplayScale.of(settings)
-    }
-    val exporting = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val storageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            showDatePicker = true
-        } else {
-            Toast.makeText(context, "未授予存储权限，无法导出", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     // 每次进入抽屉/回到前台都重新问一次系统
     var overlayGranted by remember { mutableStateOf(canDrawOverlays(context)) }
@@ -1765,7 +1427,7 @@ private fun SettingsPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "设置",
+                text = ui("设置"),
                 color = CodeColors.Text,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1773,7 +1435,7 @@ private fun SettingsPanel(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = "收起",
+                text = ui("收起"),
                 color = CodeColors.TextDim,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -1786,18 +1448,20 @@ private fun SettingsPanel(
             )
         }
 
-        SettingsHeading("显示与采集")
+        SettingsHeading(ui("显示与采集"))
         Card(
             colors = CardDefaults.cardColors(containerColor = CodeColors.PanelAlt),
             shape = RoundedCornerShape(10.dp),
         ) {
             Column(Modifier.padding(horizontal = 12.dp)) {
+                LanguageSetting()
+                HorizontalDivider(color = CodeColors.Border)
                 SettingSwitchRow(
-                    title = "悬浮窗",
+                    title = ui("悬浮窗"),
                     subtitle = if (overlayGranted) {
-                        "拖到屏幕左右边缘才会贴边"
+                        ui("拖到屏幕左右边缘才会贴边")
                     } else {
-                        "未授权：需允许显示在其他应用上层"
+                        ui("未授权：需允许显示在其他应用上层")
                     },
                     subtitleColor = if (overlayGranted) Color(0xFFA4A4AA) else CodeColors.Discharging,
                     checked = settings.overlayEnabled,
@@ -1824,21 +1488,21 @@ private fun SettingsPanel(
                             onClick = { openOverlaySettings(context) },
                             modifier = Modifier.fillMaxWidth().height(34.dp),
                         ) {
-                            Text("去系统设置授权", fontSize = 12.sp)
+                            Text(ui("去系统设置授权"), fontSize = 12.sp)
                         }
                     }
                 }
                 HorizontalDivider(color = CodeColors.Border)
                 SettingSwitchRow(
-                    title = "双电芯电池",
-                    subtitle = "电压 ×2 估算总功率",
+                    title = ui("双电芯电池"),
+                    subtitle = ui("电压 ×2 估算总功率"),
                     checked = settings.dualCell,
                     onCheckedChange = { Prefs.setDualCell(it) },
                 )
                 HorizontalDivider(color = CodeColors.Border)
                 SettingSwitchRow(
-                    title = "电流单位使用 mA",
-                    subtitle = "仅影响电流显示，不影响记录",
+                    title = ui("电流单位使用 mA"),
+                    subtitle = ui("仅影响电流显示，不影响记录"),
                     checked = settings.currentUnitMa,
                     onCheckedChange = {
                         Prefs.setCurrentUnitMa(it)
@@ -1847,15 +1511,15 @@ private fun SettingsPanel(
                 )
                 HorizontalDivider(color = CodeColors.Border)
                 SettingSwitchRow(
-                    title = "显示调试日志",
-                    subtitle = "在首页底部显示运行日志",
+                    title = ui("显示调试日志"),
+                    subtitle = ui("在首页底部显示运行日志"),
                     checked = settings.showDebugPanel,
                     onCheckedChange = { Prefs.setShowDebugPanel(it) },
                 )
                 HorizontalDivider(color = CodeColors.Border)
                 SettingSwitchRow(
-                    title = "极致保活",
-                    subtitle = "前台服务 + 心跳闹钟 + 开机自启",
+                    title = ui("极致保活"),
+                    subtitle = ui("前台服务 + 心跳闹钟 + 开机自启"),
                     checked = settings.keepAlive,
                     onCheckedChange = {
                         Prefs.setKeepAlive(it)
@@ -1871,7 +1535,7 @@ private fun SettingsPanel(
         }
 
 
-        SettingsHeading("曲线与采样")
+        SettingsHeading(ui("曲线与采样"))
         Card(
             colors = CardDefaults.cardColors(containerColor = CodeColors.PanelAlt),
             shape = RoundedCornerShape(10.dp),
@@ -1879,13 +1543,15 @@ private fun SettingsPanel(
             Column(Modifier.padding(horizontal = 12.dp)) {
                 ChartSettings(settings)
                 HorizontalDivider(color = CodeColors.Border)
+                PingAddressSettings()
+                HorizontalDivider(color = CodeColors.Border)
                 // 曲线停摆（锁定 / 拖动历史）后自动回到实时的时长
                 ActionRow(
-                    title = "曲线自动恢复",
+                    title = ui("曲线自动恢复"),
                     subtitle = if (settings.autoRestore == AutoRestore.NEVER) {
-                        "停留在查看的时段"
+                        ui("停留在查看的时段")
                     } else {
-                        "锁定或拖动后自动回到实时"
+                        ui("锁定或拖动后自动回到实时")
                     },
                     actionText = settings.autoRestore.label,
                     onClick = { showAutoRestorePicker = true },
@@ -1894,21 +1560,21 @@ private fun SettingsPanel(
         }
 
 
-        SettingsHeading("系统与数据")
+        SettingsHeading(ui("系统与数据"))
         Card(
             colors = CardDefaults.cardColors(containerColor = CodeColors.PanelAlt),
             shape = RoundedCornerShape(10.dp),
         ) {
             Column(Modifier.padding(horizontal = 12.dp)) {
                 ActionRow(
-                    title = "忽略电池优化",
-                    subtitle = "允许应用在后台持续运行",
-                    actionText = "去设置",
+                    title = ui("忽略电池优化"),
+                    subtitle = ui("允许应用在后台持续运行"),
+                    actionText = ui("去设置"),
                     onClick = {
                         if (isIgnoringBatteryOptimizations(context)) {
                             Toast.makeText(
                                 context,
-                                "已经配置好了，无需重复设置",
+                                ui("已经配置好了，无需重复设置"),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         } else {
@@ -1918,43 +1584,29 @@ private fun SettingsPanel(
                                         .apply { data = Uri.parse("package:${context.packageName}") }
                                 )
                             }.onFailure {
-                                Toast.makeText(context, "无法打开系统设置", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, ui("无法打开系统设置"), Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
                 )
                 HorizontalDivider(color = CodeColors.Border)
-                ActionRow(
-                    title = "导出数据",
-                    subtitle = "按日期导出 Excel，每台设备一张表",
-                    actionText = if (exporting.value) "导出中…" else "导出",
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            showDatePicker = true
-                        } else {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                showDatePicker = true
-                            } else {
-                                storageLauncher.launch(
-                                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                                )
-                            }
-                        }
-                    },
-                )
+                TableExportAction({ settingsTables(DisplayScale.of(settings)) }) { busy, open ->
+                    ActionRow(
+                        title = ui("导出数据"),
+                        subtitle = ui("导出 Excel，每台设备一张表"),
+                        actionText = if (busy) ui("导出中…") else ui("导出"),
+                        onClick = open,
+                    )
+                }
                 HorizontalDivider(color = CodeColors.Border)
                 ActionRow(
-                    title = "检查更新",
+                    title = ui("检查更新"),
                     subtitle = if (checkingUpdate) {
-                        "正在查询 GitHub Release…"
+                        ui("正在查询 GitHub Release…")
                     } else {
-                        "v$currentVersion · 每天自动检查"
+                        (if (inEnglish) "v$currentVersion · Daily checks" else "v$currentVersion · 每天自动检查")
                     },
-                    actionText = if (checkingUpdate) "检查中…" else "检查",
+                    actionText = if (checkingUpdate) ui("检查中…") else ui("检查"),
                     onClick = {
                         if (checkingUpdate) return@ActionRow
                         checkingUpdate = true
@@ -1962,17 +1614,17 @@ private fun SettingsPanel(
                             val info = UpdateChecker.checkNow(context, currentVersion)
                             checkingUpdate = false
                             if (info == null) {
-                                Toast.makeText(context, "检查失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, ui("检查失败，请稍后重试"), Toast.LENGTH_SHORT).show()
                             } else if (UpdateChecker.isNewer(info.version, currentVersion)) {
                                 Toast.makeText(
                                     context,
-                                    "发现新版本 v${info.version}，点底部提示可查看",
+                                    (if (inEnglish) "v${info.version} available. Tap below for details." else "发现新版本 v${info.version}，点底部提示可查看"),
                                     Toast.LENGTH_LONG,
                                 ).show()
                             } else {
                                 Toast.makeText(
                                     context,
-                                    "已是最新版本 v$currentVersion",
+                                    (if (inEnglish) "Up to date · v$currentVersion" else "已是最新版本 v$currentVersion"),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -1981,9 +1633,9 @@ private fun SettingsPanel(
                 )
                 HorizontalDivider(color = CodeColors.Border)
                 ActionRow(
-                    title = "清除数据",
-                    subtitle = "删除已记录的曲线，不可恢复",
-                    actionText = "清除",
+                    title = ui("清除数据"),
+                    subtitle = ui("删除已记录的曲线，不可恢复"),
+                    actionText = ui("清除"),
                     actionColor = CodeColors.Discharging,
                     titleColor = CodeColors.Discharging,
                     onClick = { showClearConfirm = true },
@@ -1994,7 +1646,7 @@ private fun SettingsPanel(
         // 非官方声明：避免用户误以为与小米官方有关。
         // 它跟着设置项一起滚动（不常驻），常驻的只有下面那行署名。
         Text(
-            text = "非官方项目，与小米公司无关",
+            text = ui("非官方项目，与小米公司无关"),
             lineHeight = 28.sp,
             color = CodeColors.LineNumber,
             fontSize = 9.sp,
@@ -2035,7 +1687,7 @@ private fun SettingsPanel(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "发现新版本 v${update.version}，点击查看更新",
+                text = (if (inEnglish) "v${update.version} available · View update" else "发现新版本 v${update.version}，点击查看更新"),
                 color = CodeColors.Constant,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
@@ -2075,12 +1727,12 @@ private fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { showMaHint = false },
             containerColor = CodeColors.PanelAlt,
-            title = { Text("电流单位已切换") },
+            title = { Text(ui("电流单位已切换")) },
             text = {
-                Text("本项只改变电流的显示单位，功率与曲线始终按原始采样值绘制，切换不会影响已记录的数据。")
+                Text(ui("本项只改变电流的显示单位，功率与曲线始终按原始采样值绘制，切换不会影响已记录的数据。"))
             },
             confirmButton = {
-                TextButton(onClick = { showMaHint = false }) { Text("知道了") }
+                TextButton(onClick = { showMaHint = false }) { Text(ui("知道了")) }
             },
         )
     }
@@ -2089,12 +1741,12 @@ private fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { showAutoRestorePicker = false },
             containerColor = CodeColors.PanelAlt,
-            title = { Text("曲线自动恢复") },
+            title = { Text(ui("曲线自动恢复")) },
             text = {
                 Column {
                     Text(
-                        "查看历史时，超过所选时长没有操作就回到实时曲线。" +
-                            "锁定历史后画面保持不动，解锁时若已超时则回到实时。",
+                        ui("查看历史时，超过所选时长没有操作就回到实时曲线。") +
+                            ui("锁定历史后画面保持不动，解锁时若已超时则回到实时。"),
                         fontSize = 12.sp,
                         color = CodeColors.TextDim,
                     )
@@ -2133,7 +1785,7 @@ private fun SettingsPanel(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAutoRestorePicker = false }) { Text("关闭") }
+                TextButton(onClick = { showAutoRestorePicker = false }) { Text(ui("关闭")) }
             },
         )
     }
@@ -2142,52 +1794,16 @@ private fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             containerColor = CodeColors.PanelAlt,
-            title = { Text("清除所有记录？") },
-            text = { Text("将删除已保存的全部功率曲线数据（本机电池与全部插座，不限时长），此操作不可恢复。") },
+            title = { Text(ui("清除所有记录？")) },
+            text = { Text(ui("将删除已保存的全部功率曲线数据（本机电池与全部插座，不限时长），此操作不可恢复。")) },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
                     onClearRecords()
-                }) { Text("清除", color = CodeColors.Discharging) }
+                }) { Text(ui("清除"), color = CodeColors.Discharging) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
-            },
-        )
-    }
-
-    if (showDatePicker) {
-        // 有数据的日子 = 电池记录 ∪ 各插座记录
-        val days by produceState<Set<String>>(emptySet()) {
-            value = withContext(Dispatchers.IO) {
-                buildSet {
-                    addAll(PowerRecorder.availableDays())
-                    PlugManager.devices.value.forEach { addAll(PlugManager.recorder(it.did).availableDays()) }
-                }
-            }
-        }
-        ExportDatePickerDialog(
-            availableDays = days,
-            onDismiss = { showDatePicker = false },
-            onPick = { dayKey ->
-                showDatePicker = false
-                val plugNames = PlugManager.devices.value.associate {
-                    it.did to it.name.ifEmpty { it.model }
-                }
-                scope.launch {
-                    exporting.value = true
-                    try {
-                        val result = XlsxExporter.exportDay(
-                            context = context,
-                            dayKey = dayKey,
-                            scale = exportScale,
-                            plugDevices = plugNames,
-                        )
-                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
-                    } finally {
-                        exporting.value = false
-                    }
-                }
+                TextButton(onClick = { showClearConfirm = false }) { Text(ui("取消")) }
             },
         )
     }
@@ -2196,13 +1812,13 @@ private fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { permissionDialog = null },
             containerColor = CodeColors.PanelAlt,
-            title = { Text("悬浮窗权限未开启") },
+            title = { Text(ui("悬浮窗权限未开启")) },
             text = {
                 Text(
                     if (case == OverlayPermissionCase.ENABLE) {
-                        "系统检测到「显示在其他应用上层」尚未授权，无法创建悬浮窗。请到系统设置中为本应用开启该权限后再回来打开开关。"
+                        ui("系统检测到「显示在其他应用上层」尚未授权，无法创建悬浮窗。请到系统设置中为本应用开启该权限后再回来打开开关。")
                     } else {
-                        "系统检测到「显示在其他应用上层」当前未授权，悬浮窗其实一直没能显示。可以到系统设置中开启后再重新打开开关。"
+                        ui("系统检测到「显示在其他应用上层」当前未授权，悬浮窗其实一直没能显示。可以到系统设置中开启后再重新打开开关。")
                     }
                 )
             },
@@ -2210,10 +1826,10 @@ private fun SettingsPanel(
                 TextButton(onClick = {
                     permissionDialog = null
                     openOverlaySettings(context)
-                }) { Text("去设置") }
+                }) { Text(ui("去设置")) }
             },
             dismissButton = {
-                TextButton(onClick = { permissionDialog = null }) { Text("取消") }
+                TextButton(onClick = { permissionDialog = null }) { Text(ui("取消")) }
             },
         )
     }
@@ -2224,27 +1840,28 @@ private fun ChartSettings(settings: AppSettings) {
     var dialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     for (title in listOf("采样频率", "面板排序")) {
         if (title == "面板排序") HorizontalDivider(color = CodeColors.Border)
-        ActionRow(title, "", "设置", { dialog = title })
+        ActionRow(ui(title), "", ui("设置"), { dialog = title })
     }
     if (dialog.isEmpty()) return
     val ctx = LocalContext.current
     var tab by androidx.compose.runtime.saveable.rememberSaveable {
         mutableIntStateOf(ctx.getSharedPreferences("signal_chart", 0).getInt("tab", 0))
     }
-    val page = PanelPage.entries.first { it.tab == tab }
+    val slots by SimPanels.slots.collectAsState()
+    val page = PanelPage.entries.first { it.tab == slots.visibleSignalTab(tab) }
     AlertDialog(onDismissRequest = { dialog = "" }, containerColor = CodeColors.PanelAlt,
-        title = { Text(dialog, color = CodeColors.Text) },
+        title = { Text(ui(dialog), color = CodeColors.Text) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (dialog == "采样频率") {
-                    Text("0.1～3.0 秒，每格 0.1 秒，松手保存\nWi-Fi 实际上下行固定每秒采样一次", color = CodeColors.TextDim, fontSize = 12.sp)
+                    Text(ui("0.1～3.0 秒，每格 0.1 秒，松手保存\nWi-Fi 实际上下行固定每秒采样一次"), color = CodeColors.TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
-                    SamplingRow("本机电池", settings.rates.battery, Prefs::setBatteryRate)
-                    SamplingRow("开关插座", settings.rates.plug, Prefs::setPlugRate)
-                    SamplingRow("信号采集", settings.rates.signal, Prefs::setSignalRate)
+                    SamplingRow(ui("电池"), settings.rates.battery, Prefs::setBatteryRate)
+                    SamplingRow(ui("开关插座"), settings.rates.plug, Prefs::setPlugRate)
+                    SamplingRow(ui("信号采集"), settings.rates.signal, Prefs::setSignalRate)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        PanelPage.entries.forEach { item ->
+                        PanelPage.entries.filter { slots.showsPanel(it.tab) }.forEach { item ->
                             Text(item.title, Modifier.weight(1f).clip(RoundedCornerShape(7.dp))
                                 .background(if (page == item) CodeColors.Accent else CodeColors.Panel)
                                 .clickable { tab = item.tab }.padding(vertical = 10.dp),
@@ -2254,16 +1871,16 @@ private fun ChartSettings(settings: AppSettings) {
                     }
                     val order = settings.panelOrders.getValue(page)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("自动排序", Modifier.weight(1f), color = CodeColors.Text)
+                        Text(ui("自动排序"), Modifier.weight(1f), color = CodeColors.Text)
                         Switch(checked = order.automatic, onCheckedChange = {
                             Prefs.setPanelOrder(page, order.copy(automatic = it))
                         }, colors = switchColors())
                     }
                     val hint = when {
-                        !order.automatic -> "用箭头调整顺序，仅对当前页生效。"
-                        page == PanelPage.LOCATION -> "低于 10 km/h 或无速度时天空图优先，其余时间曲线优先。"
-                        page == PanelPage.WIFI -> "已连接时网络信息优先，未连接时场图和热点列表优先。"
-                        else -> "依次显示信号曲线、网络与服务小区、邻区列表。"
+                        !order.automatic -> ui("用箭头调整顺序，仅对当前页生效。")
+                        page == PanelPage.LOCATION -> ui("低于 10 km/h 或无速度时天空图优先，其余时间曲线优先。")
+                        page == PanelPage.WIFI -> ui("已连接时先显示信号曲线，再显示网络信息。未连接时优先显示信道场图和热点列表。")
+                        else -> ui("依次显示信号曲线、网络与服务小区、邻区列表。")
                     }
                     Text(hint, color = CodeColors.TextDim, fontSize = 12.sp, lineHeight = 18.sp)
                     if (!order.automatic) order.panels.forEachIndexed { index, panel ->
@@ -2272,7 +1889,7 @@ private fun ChartSettings(settings: AppSettings) {
                             Text(label, Modifier.weight(1f), color = CodeColors.Text, fontSize = 14.sp)
                             for (delta in listOf(-1, 1)) {
                                 val enabled = index + delta in order.panels.indices
-                                val action = if (delta < 0) "上移" else "下移"
+                                val action = if (delta < 0) ui("上移") else ui("下移")
                                 Box(Modifier.size(46.dp).clickable(enabled = enabled, role = Role.Button,
                                     onClickLabel = action + label) {
                                     Prefs.setPanelOrder(page, order.move(index, delta))
@@ -2288,10 +1905,10 @@ private fun ChartSettings(settings: AppSettings) {
         },
         dismissButton = {
             if (dialog == "面板排序") TextButton(onClick = { Prefs.setPanelOrder(page, page.decode(null)) }) {
-                Text("重置本页", color = CodeColors.TextDim)
+                Text(ui("重置本页"), color = CodeColors.TextDim)
             }
         },
-        confirmButton = { TextButton(onClick = { dialog = "" }) { Text("完成", color = CodeColors.PowerLine) } })
+        confirmButton = { TextButton(onClick = { dialog = "" }) { Text(ui("完成"), color = CodeColors.PowerLine) } })
 }
 
 @Composable
@@ -2376,13 +1993,13 @@ private fun SettingsHeading(label: String) {
 @Composable
 private fun SettingsItem(
     title: String, subtitle: String, modifier: Modifier, titleColor: Color = CodeColors.Text,
-    subtitleColor: Color = Color(0xFFA4A4AA), trailing: @Composable () -> Unit,
+    subtitleColor: Color = Color(0xFFA4A4AA), subtitleLines: Int = Int.MAX_VALUE, trailing: @Composable () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().then(modifier).heightIn(min = 54.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(title, color = titleColor, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp)
-            if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp, lineHeight = 16.sp)
+            if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp, lineHeight = 16.sp, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.widthIn(min = 52.dp), contentAlignment = Alignment.CenterEnd) { trailing() }
     }
@@ -2407,4 +2024,88 @@ private fun ActionRow(
     SettingsItem(title, subtitle, Modifier.clickable(role = Role.Button, onClick = onClick), titleColor) {
         Text(actionText, fontSize = 13.sp, lineHeight = 20.sp, color = actionColor, textAlign = TextAlign.End)
     }
+}
+
+
+@Composable
+private fun PingAddressSettings() {
+    val context = LocalContext.current
+    var saved by remember { mutableStateOf(context.pingHosts()) }
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    SettingsItem(ui("公网延迟测试地址"), saved.first(), Modifier.clickable(role = Role.Button) { open = true },
+        subtitleLines = 1) { Text(ui("设置"), color = CodeColors.PowerLine, fontSize = 13.sp) }
+    if (!open) return
+    var entries by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ArrayList(saved)) }
+    val errors = entries.mapIndexed { index, value ->
+        val host = value.trim()
+        when {
+            !validPingHost(host) -> ui("请输入域名或 IP，不含协议、端口或路径")
+            entries.take(index).any { it.trim().equals(host, true) } -> ui("请使用不同的地址")
+            else -> null
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        containerColor = CodeColors.PanelAlt,
+        title = { Text(ui("公网延迟测试地址")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(ui("通过 Wi-Fi 依次 Ping。主地址不通时使用备用地址，每分钟重试主地址。"), fontSize = 13.sp)
+                entries.forEachIndexed { i, value ->
+                    androidx.compose.material3.OutlinedTextField(
+                        value = value,
+                        onValueChange = { input -> entries = ArrayList(entries).apply { set(i, input) } },
+                        label = { Text(if (i == 0) ui("主地址") else (if (inEnglish) "Backup $i" else "备用地址 $i")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = errors[i] != null,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri
+                        )
+                    )
+                    errors[i]?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFF9999)) }
+                }
+                TextButton(onClick = { entries = ArrayList(defaultPingHosts) }) { Text(ui("恢复默认")) }
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text(ui("取消")) } },
+        confirmButton = {
+            TextButton(enabled = errors.all { it == null }, onClick = {
+                saved = entries.map { it.trim() }
+                val editor = context.pingPreferences().edit()
+                saved.forEachIndexed { i, host -> editor.putString("host$i", host) }
+                editor.apply()
+                open = false
+            }) { Text(ui("保存")) }
+        }
+    )
+}
+
+@Composable
+private fun LanguageSetting() {
+    val activity = LocalContext.current as android.app.Activity
+    val options = listOf("" to ui("跟随系统"), "zh" to "简体中文", "en" to "English")
+    val selected = AppLanguage.preference(activity)
+    var open by remember { mutableStateOf(false) }
+    ActionRow(ui("语言"), "", options.firstOrNull { it.first == selected }?.second ?: options.first().second,
+        { open = true })
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        containerColor = CodeColors.PanelAlt,
+        title = { Text(ui("语言")) },
+        text = {
+            Column {
+                options.forEach { (id, name) ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        open = false
+                        AppLanguage.choose(activity, id)
+                    }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.weight(1f), color = if (id == selected) CodeColors.PowerLine else CodeColors.Text)
+                        if (id == selected) Text("✓", color = CodeColors.PowerLine)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text(ui("取消")) } }
+    )
 }

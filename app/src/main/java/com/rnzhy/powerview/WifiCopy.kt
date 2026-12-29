@@ -32,7 +32,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.rnzhy.powerview.ui.theme.CodeColors as C
 
-private val hotspotHeaders = listOf("SSID", "MAC", "设备厂商", "强度 dBm", "频率 MHz", "信道", "带宽 MHz", "标准")
+private val hotspotHeaders get() = listOf("SSID", "MAC", ui("设备厂商"), ui("强度 dBm"), ui("频率 MHz"), ui("信道"), ui("带宽 MHz"), ui("标准"))
 
 private fun String.cellText() = replace(Regex("[\\r\\n\\t\\u2028\\u2029]"), " ")
 
@@ -98,7 +98,7 @@ internal fun WifiCopyMenu.Display() {
             title = { Text(item.title, color = C.Text, fontSize = 18.sp) },
             text = {
                 Column {
-                    Text("左右滑动查看，长按文字选择内容", color = C.TextDim, fontSize = 13.sp)
+                    Text(ui("左右滑动查看，长按文字选择内容"), color = C.TextDim, fontSize = 13.sp)
                     Spacer(Modifier.height(10.dp))
                     BoxWithConstraints(Modifier.fillMaxWidth().border(1.dp, C.Border, RoundedCornerShape(8.dp))
                         .padding(10.dp)) {
@@ -113,11 +113,11 @@ internal fun WifiCopyMenu.Display() {
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = ::close) { Text("取消", color = C.Text) } },
+            dismissButton = { TextButton(onClick = ::close) { Text(ui("取消"), color = C.Text) } },
             confirmButton = {
                 TextButton(enabled = !range.collapsed, onClick = {
-                    copy(value.text.substring(range.min, range.max), "已复制所选内容")
-                }) { Text("复制选中内容", color = if (range.collapsed) C.TextDim else C.PowerLine) }
+                    copy(value.text.substring(range.min, range.max), ui("已复制所选内容"))
+                }) { Text(ui("复制选中内容"), color = if (range.collapsed) C.TextDim else C.PowerLine) }
             })
         return
     }
@@ -142,10 +142,10 @@ internal fun WifiCopyMenu.Display() {
                     if (!all) HorizontalDivider(color = C.Border)
                     Box(Modifier.fillMaxWidth().clickable {
                         if (all) copy(item.row ?: item.text,
-                            if (item.row != null) "已复制整行" else "已复制全部内容")
+                            if (item.row != null) ui("已复制整行") else ui("已复制全部内容"))
                         else choosing = true
                     }.heightIn(min = 44.dp).padding(horizontal = 18.dp), contentAlignment = Alignment.CenterStart) {
-                        Text(if (!all) "选择复制" else if (item.row != null) "复制整行" else "复制全部", color = C.Text, fontSize = 14.sp)
+                        Text(if (!all) ui("选择复制") else if (item.row != null) ui("复制整行") else ui("复制全部"), color = C.Text, fontSize = 14.sp)
                     }
                 }
             }

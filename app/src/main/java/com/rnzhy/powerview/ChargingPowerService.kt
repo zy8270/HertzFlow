@@ -43,8 +43,15 @@ import kotlinx.coroutines.launch
 class ChargingPowerService : Service() {
 
     companion object {
-        private const val CHANNEL_NAME = "功率记录"
+        private val CHANNEL_NAME get() = ui("功率记录")
         const val NOTIFICATION_ID = 1001
+
+        // 两个服务在主线程进入前台，共用通知，保留各自的前台服务类型。
+        private var active: ChargingPowerService? = null
+
+        internal fun notificationForSignalStart(): Notification? = active?.run {
+            buildNotification(formatPower(PowerState.info.value), signal = Prefs.settings.value.recordsSignal(signalTabIndex()))
+        }
 
         const val ACTION_START = "com.rnzhy.powerview.action.START"
         const val ACTION_STOP = "com.rnzhy.powerview.action.STOP"
@@ -74,6 +81,7 @@ class ChargingPowerService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var stopSimObserver: (() -> Unit)? = null
     private var loopJob: Job? = null
     private val overlay by lazy { PowerOverlay(this) }
     private var wakeLock: PowerManager.WakeLock? = null
@@ -103,6 +111,7 @@ class ChargingPowerService : Service() {
         PlugManager.init(this)
         ensureChannel()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        stopSimObserver = SimPanels.observe(this)
         observeOverlaySetting()
         observeNotificationSource()
     }
@@ -128,7 +137,7 @@ class ChargingPowerService : Service() {
             if (enable && !canDrawOverlays()) {
                 android.widget.Toast.makeText(
                     this,
-                    "未授予「显示在其他应用上层」权限，请在 App 内设置里授权",
+                    ui("未授予「显示在其他应用上层」权限，请在 App 内设置里授权"),
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
             } else {
@@ -147,6 +156,7 @@ class ChargingPowerService : Service() {
         Prefs.setUserStopped(false)
         // 首帧通知也按当前数据源拼（选着插座时不写本机电池的状态）
         startInForeground(buildNotification(formatPower(PowerState.info.value)))
+        active = this
 
         acquireWakeLockIfNeeded()
         // 保活只在「开关打开」且「至少还有一个数据源在记录」时才排。
@@ -184,6 +194,8 @@ class ChargingPowerService : Service() {
     }
 
     override fun onDestroy() {
+        stopSimObserver?.invoke()
+        if (active === this) active = null
         isRunning = false
         PowerRecorder.setRunning(false)
         runCatching { unregisterReceiver(batteryReceiver) }
@@ -251,14 +263,17 @@ class ChargingPowerService : Service() {
                             delay(1000L)
                         }
                     }
-                    combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest, clock) { settings, info, plugs, _, _ ->
+                    combine(Prefs.settings, PowerState.info, PlugManager.live, SignalService.latest, clock) { settings, info, plugs, frame, _ ->
                         if (settings.signalSelected) {
-                            val reading = currentSignalReading()
+                            val reading = signalOverlayReading(frame)
                             val signal = reading.copy(unit = signalOverlayUnit(
-                                reading.unit, SignalService.recording.value, SignalService.failure.value
+                                reading.unit, SignalService.isRecording(signalTabIndex()), SignalService.errorFor(signalTabIndex())
                             ))
                             OverlayReading(signal.number, charging = false, plug = false, signal = signal)
-                        } else overlayReading(settings, info, plugs)
+                        } else {
+                            val source = powerHeadlineKey(settings.miActiveDid)
+                            overlayReading(settings, info, plugs, headlinePreferences().getString(source, null))
+                        }
                     }
                         .flowOn(Dispatchers.IO)
                         .collect { reading -> overlay.render(reading) }
@@ -280,6 +295,12 @@ class ChargingPowerService : Service() {
      * 插座 live 快照，任何一边变化都重算一次正文（文案相同则不会真的 notify）。
      */
     private fun observeNotificationSource() {
+        scope.launch {
+            AppLanguage.english.collect {
+                ensureChannel()
+                updateNotification(PowerState.info.value)
+            }
+        }
         // 停录后悬浮窗继续读实时值，但不写文件，也不请求定位坐标。
         scope.launch {
             combine(Prefs.settings, PowerState.appForeground, SignalService.recording) { s, foreground, recording ->
@@ -287,6 +308,9 @@ class ChargingPowerService : Service() {
             }.distinctUntilChanged().collectLatest { preview ->
                 if (preview) signalFrames(false, allowSpeed = false).collect { }
             }
+        }
+        scope.launch {
+            SignalService.starts.collect { updateNotification(PowerState.info.value) }
         }
         scope.launch {
             SignalService.latest.collectLatest {
@@ -332,7 +356,7 @@ class ChargingPowerService : Service() {
             CHANNEL_NAME,
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "持续记录充电功率曲线"
+            description = ui("持续记录充电功率曲线")
             setShowBadge(false)
             enableVibration(false)
             setSound(null, null)
@@ -340,18 +364,22 @@ class ChargingPowerService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    @Synchronized
     private fun updateNotification(info: PowerInfo?) {
+        if (!isRunning || Prefs.settings.value.userStopped) return
+        val signal = SignalService.isRecording(signalTabIndex())
         val text = formatPower(info)
         // 悬浮窗按钮的文案随开关状态变化，也要算进"是否需要重发"的判断里，
         // 否则从 App 里开关悬浮窗后，通知上的按钮会一直停在旧文案。
-        val key = "$text|${Prefs.settings.value.overlayEnabled}"
+        val key = "$inEnglish|$text|${Prefs.settings.value.signalSelected}|${Prefs.settings.value.overlayEnabled}|$signal|${SignalService.coordinates}"
         if (key == lastNotificationText) return
         lastNotificationText = key
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, buildNotification(text))
+            .notify(NOTIFICATION_ID, buildNotification(text, signal))
     }
 
-    private fun buildNotification(contentText: String): Notification {
+    private fun buildNotification(contentText: String, signal: Boolean = SignalService.isRecording(signalTabIndex())): Notification {
+        val title = notificationTitle(Prefs.settings.value.signalSelected, signal, SignalService.coordinates)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -361,12 +389,6 @@ class ChargingPowerService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopPi = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, ChargingPowerService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val overlayPi = PendingIntent.getService(
             this,
             2,
@@ -374,11 +396,11 @@ class ChargingPowerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         // 动作文案写"点了会怎样"，比只写"悬浮窗"更好判断当前状态
-        val overlayLabel = if (Prefs.settings.value.overlayEnabled) "关闭悬浮窗" else "开启悬浮窗"
+        val overlayLabel = if (Prefs.settings.value.overlayEnabled) ui("隐藏悬浮窗") else ui("开启悬浮窗")
 
         return NotificationCompat.Builder(this, powerChannelId)
             .setSmallIcon(R.drawable.ic_stat_power)
-            .setContentTitle("功率记录中")
+            .setContentTitle(title)
             .setContentText(contentText)
             .setContentIntent(contentPi)
             .setOngoing(true)
@@ -388,7 +410,7 @@ class ChargingPowerService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, overlayLabel, overlayPi)
-            .addAction(0, "停止", stopPi)
+            .addAction(0, ui("关闭"), MainActivity.closeRequest(this))
             .build()
     }
 
@@ -410,8 +432,7 @@ class ChargingPowerService : Service() {
     private fun formatPower(info: PowerInfo?): String {
         if (Prefs.settings.value.signalSelected) {
             val reading = currentSignalReading()
-            val status = signalRecordingLabel(SignalService.recording.value, SignalService.failure.value)
-            return "${reading.source} · $status  ${reading.number} ${reading.unit}"
+            return reading.notificationText(SignalService.isRecording(signalTabIndex()), SignalService.errorFor(signalTabIndex()))
         }
         val did = Prefs.settings.value.miActiveDid
         val device = if (did.isNotEmpty()) {
@@ -421,11 +442,11 @@ class ChargingPowerService : Service() {
         }
         if (device != null) {
             val live = PlugManager.live.value[device.did]
-            val name = device.name.ifEmpty { device.model }.ifEmpty { "插座" }
+            val name = device.name.ifEmpty { device.model }.ifEmpty { ui("插座") }
             val livePower = live?.reading?.displayPowerW()
             // 只在实时快照不够用时才碰盘：lastSample() 虽只读 32 字节，但它和
             // 采样线程抢同一把存储锁，通知每 2 秒刷新一次，能省就省。
-            val last = if (livePower == null || live.switchOn == null) {
+            val last = if (Prefs.isPlugRecording(did) && (livePower == null || live.switchOn == null)) {
                 PlugManager.recorder(device.did).lastSample()
             } else {
                 null
@@ -434,11 +455,11 @@ class ChargingPowerService : Service() {
             // （插座记录里 charging 就是"开关接通"），避免正文只剩设备名
             val switchOn = live?.switchOn ?: last?.charging
             val state = when (switchOn) {
-                true -> "已通电"
-                false -> "已断电"
+                true -> ui("已通电")
+                false -> ui("已断电")
                 null -> ""
             }
-            val power = livePower ?: last?.rawPowerW?.takeUnless { it.isNaN() }
+            val power = if (Prefs.isPlugRecording(did)) livePower ?: last?.rawPowerW?.takeUnless { it.isNaN() } else null
             return formatPowerLine(name, state, power)
         }
         // 本机电池（也覆盖"选中的插座已从清单消失"的回退情况）
@@ -447,7 +468,7 @@ class ChargingPowerService : Service() {
         // mA 换算系数才和 PowerInfo.powerW 同口径
         val power = info?.powerW?.toFloat()
             ?: PowerRecorder.latest.value?.powerW(DisplayScale.of(Prefs.settings.value))
-        return formatPowerLine("本机电池", state, power)
+        return formatPowerLine(ui("电池"), state, power)
     }
 
     // ---------------------------------------------------------------- 保活
@@ -505,4 +526,12 @@ class ChargingPowerService : Service() {
             }
         }
     }
+}
+
+
+internal fun notificationTitle(signalSelected: Boolean, recordingSignal: Boolean, coordinates: Boolean) = when {
+    !signalSelected -> ui("功率记录中")
+    !recordingSignal -> ui("信号预览")
+    coordinates -> ui("信号记录中（含定位）")
+    else -> ui("信号记录中")
 }

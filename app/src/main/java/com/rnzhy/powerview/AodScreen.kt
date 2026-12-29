@@ -148,7 +148,7 @@ internal fun AodScreen(
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (reading.frozen) "已冻结 · $timeText" else timeText,
+                    text = if (reading.frozen) (if (inEnglish) "Frozen · $timeText" else "已冻结 · $timeText") else timeText,
                     color = Color(0xFFBDBDBD),
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
