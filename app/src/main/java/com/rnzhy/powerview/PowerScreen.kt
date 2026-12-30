@@ -1687,7 +1687,7 @@ private fun SettingsPanel(
     } else {
         Text(
             text = "HertzFlow v${appVersionName(context)} (${appVersionCode(context)}) " +
-                "Rnzhy MIT",
+                "Rnzhy MITNC-1.1",
             color = Color.White,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
