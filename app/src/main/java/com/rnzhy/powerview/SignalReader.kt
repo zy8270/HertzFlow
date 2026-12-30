@@ -510,7 +510,7 @@ internal fun Context.signalFrames(gps: Boolean, allowSpeed: Boolean = true, forR
         while (currentCoroutineContext().isActive) {
             val start = SystemClock.elapsedRealtime()
             val interval = Prefs.settings.value.rates.signal.intervalMs
-            val preview = !forRecording || Prefs.settings.value.signalSelected
+            val preview = !forRecording || (Prefs.settings.value.signalSelected && PowerState.previewVisible.value)
             val enabled = if (forRecording) SignalService.starts.value.keys else emptySet()
             val tabs = if (preview) enabled + signalTabIndex() else enabled
             if (2 in previous && 2 !in tabs) reader.stopWifi()

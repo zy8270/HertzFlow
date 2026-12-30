@@ -225,15 +225,8 @@ internal fun PowerScreen(
     // 有效数据源：记忆的插座若已不在清单里（登出/换设备），回落本机电池
     val activePlug = plugDevices.firstOrNull { it.did == settings.miActiveDid }
     val plugLive = activePlug?.let { plugLiveMap[it.did] }
-    /**
-     * 当前数据源**是否还在采集**。
-     *
-     * - 服务整个没在跑（通知栏「停止」/被系统杀掉）→ 两条路都算停止；
-     * - **本机电池**关掉记录开关只停落盘，实时功率照常读、照常刷新，
-     *   所以它仍算"在采集"，显示实时预览，仍可点进伪息屏；
-     * - **插座**停录后仅同步开关，不采集功率。
-     */
-    val activeSampling = running && (activePlug == null || activePlug.did !in settings.disabledPlugs)
+    // 可见面板可预览停录设备，是否写入历史由记录开关单独决定。
+    val activeSampling = running
     val recordingEnabled = activePlug?.let { it.did !in settings.disabledPlugs } ?: settings.recordBattery
     fun toggleRecordingFor(did: String?) {
         if (did == null) Prefs.setRecordBattery(!Prefs.settings.value.recordBattery)
@@ -245,12 +238,13 @@ internal fun PowerScreen(
     val listVisibility = rememberListVisibility(powerHeadlineKey(sourceId))
     val supported = if (activePlug == null) Metric.Togglable.toSet() else plugProfiles[activePlug.did].extraMetrics()
     val visibility = rememberCurveVisibility(powerHeadlineKey(sourceId))
-    val candidates = Metric.Togglable.filter { it in supported && it.name !in visibility.hidden }
+    val availableMetrics = Metric.Togglable.filter { it in supported }
+    val candidates = visibility.buttons(availableMetrics.map { it.name }).map { Metric.valueOf(it) }
     val chartMetrics = settings.metrics.intersect(candidates.toSet())
     val visibilityButton: @Composable () -> Unit = {
         if (supported.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
-            visibility.Button(supported.associate { it.name to (it.label + " " + it.unit) })
+            visibility.Button(availableMetrics.associate { it.name to (it.label + " " + it.unit) })
         }
     }
     val panels = remember(plugDevices, inEnglish, settings.homeOrder, slots) {
@@ -1160,8 +1154,7 @@ private fun SampleList(
 ) {
     val columns = powerColumns(plugDid != null, unitMa)
     val ids = columns.keys.toList()
-    val shown = visibleFields(ids, visibility.hidden)
-    val indices = ids.indices.filter { ids[it] in shown }
+    val indices = visibility.indices(ids)
     val tableWidth = indices.fold(24.dp) { sum, i -> sum + powerColumnWidths[i] }
     val display = remember(plugDid, intervalMs) { mutableStateListOf<PowerSample>() }
     var reachedOldest by remember(plugDid, intervalMs) { mutableStateOf(false) }
@@ -1523,12 +1516,7 @@ private fun SettingsPanel(
                     checked = settings.keepAlive,
                     onCheckedChange = {
                         Prefs.setKeepAlive(it)
-                        if (it) {
-                            PowerKeepAlive.scheduleHeartbeat(context)
-                            PowerKeepAlive.scheduleJob(context)
-                        } else {
-                            PowerKeepAlive.cancelAll(context)
-                        }
+                        syncKeepAliveAfterToggle(context)
                     },
                 )
             }

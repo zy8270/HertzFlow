@@ -11,6 +11,32 @@ import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.io.path.createTempDirectory
 
 class ListTableTest {
+    @Test fun orderSurvivesMissingMetricsAndNewFieldsAppend() {
+        val saved = mergeFieldOrder(listOf("a", "b", "c"), listOf("c", "a"))
+        assertEquals(listOf("c", "b", "a"), saved)
+        assertEquals(listOf("c", "a", "d"), orderedFields(listOf("a", "d", "c"), saved))
+        assertEquals(listOf("a", "b"), orderedFields(listOf("a", "b"), emptyList()))
+    }
+
+    @Test fun reorderedSignalFieldsExportInDisplayOrder() {
+        val ids = signalColumns(listOf(WIFI_PING)).keys.toList()
+        val order = ids.moved(2, 0)
+        assertEquals(listOf(2, 0, 1), columnIndices(ids, order, emptySet()))
+        val indices = columnIndices(ids, order, setOf("时间"))
+        val table = SignalTable(2, 1000L, listOf(WIFI_PING), emptyList(), listOf(sample(123))).onlyColumns(indices)
+        val rows = mutableListOf<List<String>>()
+        table.rows(ChartTimeline(1, 200), rows::add)
+        assertEquals(listOf(ui("状态"), ui(WIFI_PING)), table.header)
+        assertEquals(listOf(listOf("A&B", "1.2")), rows)
+    }
+
+    @Test fun powerOrderIndependentOfCurrentUnitsAndVisibility() {
+        val ids = powerColumns(false, true).keys.toList()
+        val order = ids.moved(3, 0)
+        assertEquals(listOf(3, 0, 1, 2, 4, 5), columnIndices(powerColumns(false, false).keys.toList(), order, emptySet()))
+        assertEquals(listOf(3, 0, 2, 4, 5), columnIndices(ids, order, setOf("power")))
+    }
+
     @Test fun allListColumnsStartVisibleAndTimeIsFallback() {
         val ids = signalColumns(listOf(WIFI_PING, PUBLIC_LOSS)).keys.toList()
         assertEquals(ids.toSet(), visibleFields(ids, emptySet()))

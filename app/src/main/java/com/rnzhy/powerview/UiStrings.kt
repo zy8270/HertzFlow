@@ -40,6 +40,8 @@ internal fun englishLabel(label: String): String = when (label) {
     "已通电" -> "On"
     "已断电" -> "Off"
     "本机电池" -> "Battery"
+    "功率预览" -> "Power preview"
+    "预览已暂停" -> "Preview paused"
     "功率记录中" -> "Recording power"
     "信号预览" -> "Signal preview"
     "信号记录中（含定位）" -> "Recording signals and location"
@@ -65,8 +67,8 @@ internal fun englishLabel(label: String): String = when (label) {
     "局域网" -> "LAN"
     "停录" -> "Stopped"
     "登录后自动发现支持功率计量的米家插座。" -> "Sign in to find Mi Home plugs with power monitoring."
-    "点设备名打开面板，长按查看详情。右侧电源键控制通断电，停录后仍会同步开关状态。" ->
-        "Tap a device name to open its panel or hold for details. The power button controls the plug. Switch status stays in sync when recording stops."
+    "点设备名打开面板，长按查看详情。右侧电源键控制通断电，停录后打开或刷新列表时更新开关状态。" ->
+        "Tap a device name to open its panel or hold for details. The power button controls the plug. When recording is off, open or refresh the list to update switch status."
     "小米账号" -> "Xiaomi account"
     "切换到列表" -> "Show list"
     "切换到曲线" -> "Show chart"

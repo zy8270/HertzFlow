@@ -97,8 +97,7 @@ internal fun SignalList(
     val visibility = rememberListVisibility(signalHeadlineKey(tab))
     val columns = signalColumns(keys)
     val ids = columns.keys.toList()
-    val shown = visibleFields(ids, visibility.hidden)
-    val indices = ids.indices.filter { ids[it] in shown }
+    val indices = visibility.indices(ids)
     val widths = ids.indices.map { when (it) { 0 -> 182.dp; ids.lastIndex -> 190.dp; else -> 102.dp } }
     val width = indices.fold(24.dp) { sum, i -> sum + widths[i] }
     val loadMore by remember {
@@ -136,14 +135,18 @@ internal fun SignalList(
                             val radio = frame.radios[tab]
                             Row(Modifier.fillMaxWidth().clickable { onDetails(frame) }
                                 .padding(horizontal = 12.dp, vertical = 1.dp)) {
-                                if (0 in indices) ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), 182.dp, muted)
-                                keys.forEachIndexed { index, k ->
-                                    if (index + 1 !in indices) return@forEachIndexed
-                                    val value = radio.values[k]
-                                    ListCell(value?.metricText(k) ?: "—", 102.dp,
-                                        if (value == null) muted else signalColor(tab, k, index), index == 0)
+                                indices.forEach { i ->
+                                    when (i) {
+                                        0 -> ListCell(frame.time.signalTime("yyyy-MM-dd HH:mm:ss.SSS"), widths[i], muted)
+                                        ids.lastIndex -> ListCell(radio.displayStatus(), widths[i], C.Text)
+                                        else -> {
+                                            val k = keys[i - 1]
+                                            val value = radio.values[k]
+                                            ListCell(value?.metricText(k) ?: "—", widths[i],
+                                                if (value == null) muted else signalColor(tab, k, i - 1), i == 1)
+                                        }
+                                    }
                                 }
-                                if (ids.lastIndex in indices) ListCell(radio.displayStatus(), 190.dp, C.Text)
                             }
                             HorizontalDivider(color = C.Border.copy(alpha = 0.5f))
                         }

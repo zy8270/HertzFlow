@@ -43,7 +43,7 @@ internal fun overlayReading(
     val plug = did.isNotEmpty()
     val available = if (plug) PlugManager.profiles.value[did].extraMetrics() else Metric.Togglable
     val metric = overlayMetric(choice, available)
-    val value = if (did in settings.disabledPlugs) null else if (plug) {
+    val value = if (plug) {
         plugValue(live[did], null, metric)
             ?: plugValue(null, PlugManager.recorder(did).lastSample(), metric)
     } else {

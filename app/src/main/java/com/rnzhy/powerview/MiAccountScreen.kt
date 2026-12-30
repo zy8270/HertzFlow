@@ -86,6 +86,10 @@ fun MiAccountScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        PowerState.accountOpen.value = true
+        onDispose { PowerState.accountOpen.value = false }
+    }
     var step by remember { mutableStateOf(if (MiAccount.loggedIn()) Step.MANAGE else Step.LOGGED_OUT) }
     var webUrl by remember { mutableStateOf("") }
 
@@ -110,7 +114,7 @@ fun MiAccountScreen(onClose: () -> Unit) {
                 when (PlugManager.refreshDevices()) {
                     null -> refreshMessage = ui("拉取失败：登录可能已过期，请重新登录")
                     0 -> refreshMessage = ui("账号下没有找到带功率计量的插座")
-                    else -> PlugManager.startSampler()
+                    else -> PlugManager.refreshSwitches(PlugManager.devices.value)
                 }
             } catch (_: java.io.IOException) {
                 refreshMessage = ui("刷新失败，请检查网络后重试")
@@ -122,7 +126,10 @@ fun MiAccountScreen(onClose: () -> Unit) {
         }
     }
     androidx.compose.runtime.LaunchedEffect(step) {
-        if (step == Step.MANAGE && (devices.isEmpty() || devices.any { it.room == null })) refresh()
+        if (step == Step.MANAGE) {
+            if (devices.isEmpty() || devices.any { it.room == null }) refresh()
+            else PlugManager.refreshSwitches(devices)
+        }
     }
 
     // WebView 授权期间用返回键退出授权流程
@@ -397,7 +404,7 @@ private val deviceCorner = 10.dp
 @Composable
 private fun PlugInstructions() {
     Text(
-        ui("点设备名打开面板，长按查看详情。右侧电源键控制通断电，停录后仍会同步开关状态。"),
+        ui("点设备名打开面板，长按查看详情。右侧电源键控制通断电，停录后打开或刷新列表时更新开关状态。"),
         modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp)
             .background(CodeColors.Panel, RoundedCornerShape(deviceCorner))
             .padding(horizontal = 12.dp, vertical = 10.dp),

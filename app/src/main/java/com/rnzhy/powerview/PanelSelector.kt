@@ -3,6 +3,8 @@ package com.rnzhy.powerview
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
@@ -164,34 +166,6 @@ internal fun PanelSelector(
         }
         val menuScroll = rememberScrollState()
         val rowHeight = with(LocalDensity.current) { maxOf(42.dp, 34.sp.toDp()) }
-        val step = with(LocalDensity.current) { rowHeight.toPx() }
-        val haptic = LocalHapticFeedback.current
-        var rows by remember(panels, expanded) { mutableStateOf(panels) }
-        var dragging by remember(panels, expanded) { mutableStateOf<String?>(null) }
-        var offset by remember { mutableFloatStateOf(0f) }
-        var finger by remember { mutableFloatStateOf(0f) }
-        fun moveBy(delta: Float) {
-            val from = rows.indexOfFirst { it.id == dragging }
-            if (from < 0) return
-            offset += delta
-            val to = (from + (offset / step).roundToInt()).coerceIn(rows.indices)
-            if (to != from) {
-                rows = rows.moved(from, to)
-                offset -= (to - from) * step
-            }
-        }
-        LaunchedEffect(dragging) {
-            if (dragging == null) return@LaunchedEffect
-            while (dragging != null) {
-                val speed = when {
-                    finger < step * .65f -> -step / 9
-                    finger > menuScroll.viewportSize - step * .65f -> step / 9
-                    else -> 0f
-                }
-                if (speed != 0f) moveBy(menuScroll.scrollBy(speed))
-                delay(16)
-            }
-        }
         val measurer = androidx.compose.ui.text.rememberTextMeasurer()
         val density = LocalDensity.current
         val menuWidth = remember(panels, density, width, measurer) {
@@ -208,84 +182,134 @@ internal fun PanelSelector(
             .width(menuWidth).height(46.dp)) {
             DropdownMenu(expanded, { expanded = false }, modifier = Modifier.width(menuWidth).heightIn(max = maxMenu),
                 scrollState = menuScroll, containerColor = C.PanelAlt, shape = RoundedCornerShape(10.dp)) {
-                rows.forEachIndexed { index, panel ->
-                    key(panel.id) {
-                        val active = selected == panel
-                        val lifted = dragging == panel.id
-                        // 按面板 ID 保留视觉位置，换位后从上一次的位置滑向新的行号。
-                        val target = index * step
-                        val position = remember(step) { Animatable(target) }
-                        var releasedAt by remember(step) { mutableStateOf<Float?>(null) }
-                        val lift by animateFloatAsState(if (lifted) 1f else 0f, tween(CONTROL_MS), label = "panelLift")
-                        LaunchedEffect(target, lifted) {
-                            if (!lifted) {
-                                releasedAt?.let { position.snapTo(it) }
-                                releasedAt = null
-                                position.animateTo(target, tween(CONTROL_MS))
-                            }
-                        }
-                        val fill = motionColor(when {
-                            lifted -> Color(0xFF284460)
-                            active -> C.PowerLine.copy(alpha = .10f)
-                            else -> Color.Transparent
-                        })
-                        Row(Modifier.fillMaxWidth().height(rowHeight).zIndex(if (lifted) 2f else lift)
-                            .graphicsLayer {
-                                translationY = if (lifted) offset else (releasedAt ?: position.value) - target
-                                scaleX = 1f + .015f * lift
-                                scaleY = 1f + .045f * lift
-                                shadowElevation = 8.dp.toPx() * lift
-                                shape = RoundedCornerShape(8.dp * lift)
-                                clip = lift > 0f
-                            }
-                            .background(fill)
-                            .pointerInput(panel.id, panels, step, expanded) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        releasedAt = null
-                                        offset = 0f
-                                        finger = rows.indexOf(panel) * step + it.y + 8.dp.toPx() - menuScroll.value
-                                        dragging = panel.id
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        finger += amount.y
-                                        moveBy(amount.y)
-                                    },
-                                    onDragEnd = {
-                                        releasedAt = rows.indexOf(panel) * step + offset
-                                        dragging = null
-                                        Prefs.setHomeOrder(rows.map { it.id }.withHiddenSims(settings.homeOrder))
-                                    },
-                                    onDragCancel = {
-                                        if (dragging == panel.id) {
-                                            releasedAt = rows.indexOf(panel) * step + offset
-                                            dragging = null
-                                            rows = panels
-                                        }
-                                    }
-                                )
-                            }
-                            .selectable(active, role = Role.Tab) { choose(panel) }
-                            .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Menu, ui("长按拖动排序"), tint = if (lifted) C.PowerLine else C.TextDim,
-                                modifier = Modifier.padding(end = 6.dp).size(18.dp))
-                            SourceTag(panel.did.isNotEmpty(), live[panel.did]?.transport)
-                            Spacer(Modifier.width(6.dp))
-                            Text(panel.label, color = if (active) C.PowerLine else C.Text, fontSize = 14.sp,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp), lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (panel.page != null) {
-                                val tab = panel.page.tab
-                                RecordingPill(tab in starts, { onToggleSignal(tab) })
-                            } else {
-                                val did = panel.did.takeIf { it.isNotEmpty() }
-                                RecordingPill(if (did == null) settings.recordBattery else did !in settings.disabledPlugs,
-                                    { onTogglePower(did) })
-                            }
-                        }
+                SortableRows(panels, menuScroll, rowHeight, idOf = { it.id },
+                    isActive = { selected == it }, topInset = 8.dp, horizontalPadding = 10.dp,
+                    onOrder = { rows -> Prefs.setHomeOrder(rows.map { it.id }.withHiddenSims(settings.homeOrder)) },
+                    interaction = { panel -> Modifier.selectable(selected == panel, role = Role.Tab) { choose(panel) } },
+                ) { panel ->
+                    val active = selected == panel
+                    SourceTag(panel.did.isNotEmpty(), live[panel.did]?.transport)
+                    Spacer(Modifier.width(6.dp))
+                    Text(panel.label, color = if (active) C.PowerLine else C.Text, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp), lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (panel.page != null) {
+                        val tab = panel.page.tab
+                        RecordingPill(tab in starts, { onToggleSignal(tab) })
+                    } else {
+                        val did = panel.did.takeIf { it.isNotEmpty() }
+                        RecordingPill(if (did == null) settings.recordBattery else did !in settings.disabledPlugs,
+                            { onTogglePower(did) })
                     }
                 }
+            }
+        }
+    }
+}
+
+
+// 同一套长按、边缘滚动和换位动画用于首页面板、曲线按钮和列表字段。
+@Composable
+internal fun <T> SortableRows(
+    items: List<T>, menuScroll: ScrollState, rowHeight: Dp,
+    idOf: (T) -> String, isActive: (T) -> Boolean = { false },
+    topInset: Dp = 0.dp, horizontalPadding: Dp = 0.dp,
+    onOrder: (List<T>) -> Unit, interaction: (T) -> Modifier,
+    content: @Composable RowScope.(T) -> Unit,
+) {
+    val commit by rememberUpdatedState(onOrder)
+    val step = with(LocalDensity.current) { rowHeight.roundToPx().toFloat() }
+    val haptic = LocalHapticFeedback.current
+    var rows by remember(items, step) { mutableStateOf(items) }
+    var dragging by remember(items, step) { mutableStateOf<String?>(null) }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var finger by remember { mutableFloatStateOf(0f) }
+    fun moveBy(delta: Float) {
+        val from = rows.indexOfFirst { idOf(it) == dragging }
+        if (from < 0) return
+        offset += delta
+        val to = (from + (offset / step).roundToInt()).coerceIn(rows.indices)
+        if (to != from) {
+            rows = rows.moved(from, to)
+            offset -= (to - from) * step
+        }
+    }
+    LaunchedEffect(dragging, step, items) {
+        if (dragging == null) return@LaunchedEffect
+        while (dragging != null) {
+            val speed = when {
+                finger < step * .65f -> -step / 9
+                finger > menuScroll.viewportSize - step * .65f -> step / 9
+                else -> 0f
+            }
+            if (speed != 0f) moveBy(menuScroll.scrollBy(speed))
+            delay(16)
+        }
+    }
+    rows.forEachIndexed { index, item ->
+        val id = idOf(item)
+        key(id) {
+            val active = isActive(item)
+            val lifted = dragging == id
+            // 按稳定 ID 保留视觉位置，换位后从上一次的位置滑向新的行号。
+            val target = index * step
+            val position = remember(step) { Animatable(target) }
+            var releasedAt by remember(step) { mutableStateOf<Float?>(null) }
+            val lift by animateFloatAsState(if (lifted) 1f else 0f, tween(CONTROL_MS), label = "itemLift")
+            LaunchedEffect(target, lifted) {
+                if (!lifted) {
+                    releasedAt?.let { position.snapTo(it) }
+                    releasedAt = null
+                    position.animateTo(target, tween(CONTROL_MS))
+                }
+            }
+            val fill = motionColor(when {
+                lifted -> Color(0xFF284460)
+                active -> C.PowerLine.copy(alpha = .10f)
+                else -> Color.Transparent
+            })
+            Row(Modifier.fillMaxWidth().height(rowHeight).zIndex(if (lifted) 2f else lift)
+                .graphicsLayer {
+                    translationY = if (lifted) offset else (releasedAt ?: position.value) - target
+                    scaleX = 1f + .015f * lift
+                    scaleY = 1f + .045f * lift
+                    shadowElevation = 8.dp.toPx() * lift
+                    shape = RoundedCornerShape(8.dp * lift)
+                    clip = lift > 0f
+                }
+                .background(fill)
+                .pointerInput(id, items, step) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            releasedAt = null
+                            offset = 0f
+                            finger = rows.indexOf(item) * step + it.y + topInset.toPx() - menuScroll.value
+                            dragging = id
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            finger += amount.y
+                            moveBy(amount.y)
+                        },
+                        onDragEnd = {
+                            releasedAt = rows.indexOf(item) * step + offset
+                            dragging = null
+                            commit(rows)
+                        },
+                        onDragCancel = {
+                            if (dragging == id) {
+                                releasedAt = rows.indexOf(item) * step + offset
+                                dragging = null
+                                rows = items
+                            }
+                        }
+                    )
+                }
+                .then(interaction(item))
+                .padding(horizontal = horizontalPadding), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Menu, ui("长按拖动排序"), tint = if (lifted) C.PowerLine else C.TextDim,
+                    modifier = Modifier.padding(end = 6.dp).size(18.dp))
+                content(item)
             }
         }
     }

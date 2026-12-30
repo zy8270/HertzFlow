@@ -8,6 +8,9 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 internal fun signalOverlayUnit(unit: String, recording: Boolean, failure: String?) =
+    if (recording && failure != null) "$unit ${ui("重试")}".trimStart() else unit
+
+private fun signalNotificationUnit(unit: String, recording: Boolean, failure: String?) =
     if (recording && failure == null) unit else "$unit ${signalRecordingLabel(recording, failure)}".trimStart()
 
 internal fun signalRecordingLabel(recording: Boolean, failure: String?) = when {
@@ -22,7 +25,7 @@ internal data class SignalReading(
 )
 
 internal fun SignalReading.notificationText(recording: Boolean, failure: String?): String =
-    "$source $number${signalOverlayUnit(unit, recording, failure)}"
+    "$source $number${signalNotificationUnit(unit, recording, failure)}"
 
 internal const val CELL_STALE_MS = 6000L
 internal const val SIGNAL_TIMEOUT_MS = 10000L

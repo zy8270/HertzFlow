@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * 避免以前 UI 和服务各跑一个 1s 轮询、数据还不同步的问题。
  */
 object PowerState {
+    internal val previewVisible = MutableStateFlow(false)
+    internal val accountOpen = MutableStateFlow(false)
     private val _info = MutableStateFlow<PowerInfo?>(null)
     val info: StateFlow<PowerInfo?> = _info.asStateFlow()
 

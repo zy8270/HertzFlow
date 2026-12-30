@@ -109,8 +109,9 @@ internal fun ColumnScope.SignalHome(
             Toast.makeText(ctx, if (result.isSuccess) ui("已导出 CSV") else ui("导出失败"), Toast.LENGTH_SHORT).show()
         }
     }
-    LaunchedEffect(tab, running, recording, gps, revision) {
-        if (!recording) {
+    val previewVisible by PowerState.previewVisible.collectAsState()
+    LaunchedEffect(tab, running, recording, gps, revision, previewVisible) {
+        if (!recording && previewVisible) {
             (ctx as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 val frames = if (running) SignalService.stream else ctx.signalFrames(gps)
                 frames.collect { frame ->
@@ -441,7 +442,7 @@ private fun SignalChart(
         }
     }
     val visibility = rememberCurveVisibility(signalHeadlineKey(tab))
-    val buttons = keys.filterNot { it in visibility.hidden }
+    val buttons = visibility.buttons(keys)
     val lines = colors.filterKeys { it in active && it !in visibility.hidden }
     val values = current?.radios?.get(tab)?.values.orEmpty()
     LaunchedEffect(span) {

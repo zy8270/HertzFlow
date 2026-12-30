@@ -58,13 +58,14 @@ class SignalLogTest {
         assertEquals(4, attempts)
     }
 
-    @Test fun overlayOmitsNormalRecordingLabel() {
+    @Test fun overlayShowsOnlyRetryLabel() {
         assertEquals("dBm", signalOverlayUnit("dBm", true, null))
-        assertEquals("dBm 预览", signalOverlayUnit("dBm", false, null))
+        assertEquals("dBm", signalOverlayUnit("dBm", false, null))
+        assertEquals("", signalOverlayUnit("", false, null))
         assertEquals("dBm 重试", signalOverlayUnit("dBm", true, "IO"))
     }
 
-    @Test fun overlayDistinguishesPreviewAndRetry() {
+    @Test fun recordingLabelDistinguishesPreviewAndRetry() {
         assertEquals("预览", signalRecordingLabel(false, null))
         assertEquals("重试", signalRecordingLabel(true, "IO"))
         assertEquals("记录", signalRecordingLabel(true, null))

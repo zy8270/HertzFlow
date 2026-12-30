@@ -5,7 +5,7 @@ import android.os.SystemClock
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -71,7 +71,6 @@ object PlugManager {
     private val recorders = HashMap<String, PlugRecorder>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var samplerJob: Job? = null
 
     /** LAN 连续失败计数（降级云端用）。 */
     private val lanFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -134,56 +133,27 @@ object PlugManager {
 
     // ---------------------------------------------------------------- 采样循环
 
-    /** 由前台服务启动；已登录且有设备才会真正开跑。 */
-    fun startSampler() {
-        if (samplerJob?.isActive == true) return
-        if (_devices.value.isEmpty()) return
-        samplerJob = scope.launch {
-            launch {
-                while (isActive) {
-                    for (device in _devices.value) {
-                        if (!isActive) break
-                        if (!Prefs.isPlugRecording(device.did)) runCatching { sampleOnce(device, false) }
-                    }
-                    delay(5000L)
-                }
-            }
-            samplerLoop()
-        }
-    }
-
-    fun stopSampler() {
-        samplerJob?.cancel()
-        samplerJob = null
-    }
-
-    fun restartSamplerIfRunning() {
-        if (samplerJob?.isActive == true) {
-            stopSampler()
-            startSampler()
-        }
-    }
-
-    private suspend fun samplerLoop() {
-        while (scope.isActive) {
+    // 预览和记录分别调度，切换面板不会打断其他设备的记录。
+    suspend fun sampleDevices(devices: List<MiDevice>, recording: Boolean) = withContext(Dispatchers.IO) {
+        if (devices.isEmpty()) return@withContext
+        while (isActive) {
             val started = SystemClock.elapsedRealtime()
-            for (device in _devices.value) {
-                if (!scope.isActive) break
-                if (!Prefs.isPlugRecording(device.did)) continue
-                // 单台设备出错绝不能带走整个循环：旧版没有这层保护，一次
-                // JSON 解析 / 刻度换算异常就让采样协程静默结束，所有插座从此
-                // 永远停在最后一帧（界面和通知栏都变成 `--`），只能杀进程恢复。
-                runCatching { sampleOnce(device, true) }
+            for (device in devices) {
+                if (!isActive) return@withContext
+                runCatching { sampleOnce(device, recording) }
             }
             val interval = Prefs.settings.value.rates.plug.intervalMs
-            val elapsed = SystemClock.elapsedRealtime() - started
-            // 全关时不要把循环退化成 100ms 空转
-            val sleep = if (_devices.value.none { Prefs.isPlugRecording(it.did) }) {
-                interval.coerceAtLeast(1_000L)
-            } else {
-                (interval - elapsed).coerceAtLeast(1L)
+            delay((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1L))
+        }
+    }
+
+    suspend fun refreshSwitches(devices: List<MiDevice>) = withContext(Dispatchers.IO) {
+        for (device in devices) {
+            if (!isActive) break
+            if (!PowerState.appForeground.value) break
+            if (!Prefs.isPlugRecording(device.did)) runCatching {
+                sampleOnce(device, recording = false, switchOnly = true)
             }
-            delay(sleep)
         }
     }
 
@@ -196,10 +166,10 @@ object PlugManager {
         return profile
     }
 
-    private suspend fun sampleOnce(device: MiDevice, recording: Boolean) {
+    private suspend fun sampleOnce(device: MiDevice, recording: Boolean, switchOnly: Boolean = false) {
         val profile = profileOf(device.did) ?: return
-        if (device.did in switchBusy.value || recording != Prefs.isPlugRecording(device.did)) return
-        val properties = profile.pollProperties(recording)
+        if (!currentCoroutineContext().isActive || device.did in switchBusy.value || recording != Prefs.isPlugRecording(device.did)) return
+        val properties = profile.pollProperties(!switchOnly)
         if (properties.isEmpty()) return
         val useLan = device.token.isNotEmpty() && device.localIp.isNotEmpty() &&
             (lanFailures[device.did] ?: 0) < LAN_FAIL_LIMIT
@@ -283,7 +253,7 @@ object PlugManager {
         val switchOn = switchRead ?: lastSwitch[device.did]
         if (switchRead != null) lastSwitch[device.did] = switchRead
 
-        if (!recording) {
+        if (switchOnly) {
             pushLive(device.did, PlugLive(device.did, switchOn, null, Float.NaN,
                 if (switchRead == null) "离线" else transport, rtt, now, error))
             return
@@ -320,7 +290,7 @@ object PlugManager {
         )
 
         // 空回执不能伪造 0 W。仍保留开关状态，等下一条有效功率再入库。
-        if (effectivePowerW == null || !effectivePowerW.isFinite() || !Prefs.isPlugRecording(device.did)) return
+        if (!recording || effectivePowerW == null || !effectivePowerW.isFinite() || !Prefs.isPlugRecording(device.did)) return
         recorder(device.did).add(
             timestamp = now,
             // 设备不支持的属性记 UNSUPPORTED（电池电流本身可为负，不能用负数
@@ -536,7 +506,6 @@ object PlugManager {
         _devices.value = emptyList()
         _profiles.value = emptyMap()
         _live.value = emptyMap()
-        stopSampler()
         prefs?.edit {
             remove(KEY_DEVICES)
             remove(KEY_DEVICE_ORDER)
