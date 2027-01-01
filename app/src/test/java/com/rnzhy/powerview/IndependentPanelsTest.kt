@@ -76,7 +76,8 @@ class IndependentPanelsTest {
         for (slots in listOf(emptySet(), setOf(0), setOf(1), setOf(0, 1))) {
             val panels = homePanels(emptyList(), slots = slots)
             assertEquals(slots + setOf(2, 3), panels.mapNotNull { it.page?.tab }.toSet())
-            assertEquals("battery", panels.last().id)
+            assertEquals("battery", panels.first().id)
+            assertEquals("tools", panels.last().id)
             for (preferred in 0..3) {
                 val tab = slots.visibleSignalTab(preferred)
                 assertEquals(tab, selectedPanel(panels, true, tab, null).page?.tab)
@@ -87,7 +88,7 @@ class IndependentPanelsTest {
     }
 
     @Test fun reenabledSimKeepsItsPositionAfterReorderingOtherPanels() {
-        val original = homePanels(emptyList()).map { it.id }.moved(1, 3)
+        val original = homePanels(emptyList()).map { it.id }.moved(2, 3)
         val visible = homePanels(emptyList(), original, setOf(0)).map { it.id }.moved(0, 2)
         val saved = visible.withHiddenSims(original)
         assertEquals(signalHeadlineKey(1), saved[3])

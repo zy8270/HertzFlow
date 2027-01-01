@@ -252,7 +252,7 @@ internal fun PowerScreen(
     val panels = remember(plugDevices, inEnglish, settings.homeOrder, slots) {
         homePanels(plugDevices, settings.homeOrder, slots)
     }
-    var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var toolsOpen by remember(chartPrefs) { mutableStateOf(chartPrefs.getBoolean("tools_open", false)) }
     val currentPanel = if (toolsOpen) panels.first { it.tools } else selectedPanel(panels, signalSelected, signalTab, sourceId)
     val visible = foreground && !chartObscured && !signalSelected && !toolsOpen
     // 只观察选中设备。其它插座写入时不应触发当前图表和列表的磁盘查询。
@@ -489,6 +489,7 @@ internal fun PowerScreen(
 
     fun pickPanel(panel: HomePanel) {
             toolsOpen = panel.tools
+            chartPrefs.edit().putBoolean("tools_open", toolsOpen).apply()
             if (toolsOpen) return
             val tab = panel.page?.tab
             if (tab == null) {
@@ -573,14 +574,13 @@ internal fun PowerScreen(
                             onTogglePower = { toggleRecordingFor(it) },
                         )
                     }
-                    if (toolsOpen) {
-                        sourceRow()
-                        Column(Modifier.weight(1f).navigationBarsPadding()) { NetworkTools(foreground) }
-                    } else if (signalSelected) {
+                    if (toolsOpen) sourceRow()
+                    NetworkTools(foreground, toolsOpen) { pickPanel(panels.first { it.tools }) }
+                    if (!toolsOpen && signalSelected) {
                         SignalHome(sourceRow, settings, tab = signalTab, interactive = chartInteractive, gps = signalGps,
                             onGpsChange = { signalGps = it }, onToggleRecording = { toggleSignal(signalTab) },
                             onEnterAod = onEnterAod)
-                    } else {
+                    } else if (!toolsOpen) {
                         val last = chartData.latestSample
                         PowerReadout(sourceId, supported, false, { if (activeSampling) onEnterAod(null) }, { metric ->
                             if (activePlug == null) batteryValue(liveInfo, scale, metric)

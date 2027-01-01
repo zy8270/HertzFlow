@@ -437,7 +437,7 @@ object Prefs {
 }
 
 internal fun AppSettings.forNewLaunch() = copy(
-    signalSelected = true, recordSignal = recordSignal ?: true, userStopped = false
+    recordSignal = recordSignal ?: true, userStopped = false
 )
 
 internal val signalTabs = (0..3).toSet()

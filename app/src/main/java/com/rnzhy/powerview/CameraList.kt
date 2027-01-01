@@ -1,9 +1,6 @@
 package com.rnzhy.powerview
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -29,9 +26,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URI
-import java.security.KeyStore
-import javax.crypto.*
-import javax.crypto.spec.GCMParameterSpec
 
 internal fun streamLabel(link: String): String? = runCatching {
     val uri = URI(link)
@@ -40,52 +34,28 @@ internal fun streamLabel(link: String): String? = runCatching {
 }.getOrNull()
 
 private class Cameras(ctx: Context) {
-    private val file = AtomicFile(ctx.noBackupFilesDir.resolve("cameras.bin"))
-    private val recent = AtomicFile(ctx.noBackupFilesDir.resolve("camera-history.bin"))
+    private val files = EncryptedToolFiles(ctx, "rtsp.links")
     private companion object {
         val access = Mutex()
     }
-    private fun key(): SecretKey {
-        val alias = "rtsp.links"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        return store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
-            generateKey()
-        }
-    }
-    suspend fun load() = access.withLock { withContext(Dispatchers.IO) { read(file).lines().filter { it.isNotBlank() } } }
+    suspend fun load() = access.withLock { withContext(Dispatchers.IO) { files.read("cameras.bin").lines().filter { it.isNotBlank() } } }
     suspend fun save(links: List<String>) = access.withLock {
-        withContext(Dispatchers.IO) { write(file, links.joinToString("\n")) }
+        withContext(Dispatchers.IO) { files.write("cameras.bin", links.joinToString("\n")) }
     }
     // 每批有效地址内没有空行。批次之间用一个空行分隔，独立于已导入的播放列表。
     suspend fun loadHistory() = access.withLock {
-        withContext(Dispatchers.IO) { read(recent).split("\n\n").filter { it.isNotBlank() }.take(HISTORY_LIMIT) }
+        withContext(Dispatchers.IO) { files.read("camera-history.bin").split("\n\n").filter { it.isNotBlank() }.take(HISTORY_LIMIT) }
     }
     suspend fun saveHistory(entries: List<String>) = access.withLock {
-        withContext(Dispatchers.IO) { write(recent, entries.joinToString("\n\n")) }
-    }
-    private fun read(file: AtomicFile): String {
-        if (!file.baseFile.exists()) return ""
-        val data = file.readFully()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12))
-        return cipher.doFinal(data, 12, data.size - 12).decodeToString()
-    }
-    private fun write(file: AtomicFile, text: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val bytes = cipher.iv + cipher.doFinal(text.encodeToByteArray())
-        val out = file.startWrite()
-        try {
-            out.write(bytes)
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
+        withContext(Dispatchers.IO) { files.write("camera-history.bin", entries.joinToString("\n\n")) }
     }
 }
+
+private data class CameraPage(
+    val draft: String = "", val selected: List<String> = emptyList(), val sound: String? = null,
+    @Transient val playing: Boolean = false,
+)
+private val cameraCache = ToolCache("rtsp", CameraPage())
 
 private const val MAX_VISIBLE_STREAMS = 4
 
@@ -93,21 +63,28 @@ private const val MAX_VISIBLE_STREAMS = 4
 @Composable
 internal fun CameraList(foreground: Boolean) {
     val ctx = LocalContext.current
+    val saved = cameraCache.restore() ?: return
     val store = remember { Cameras(ctx.applicationContext) }
     val scope = rememberCoroutineScope()
     var links by remember { mutableStateOf<List<String>>(emptyList()) }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
-    var draft by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf(saved.draft) }
     var message by remember { mutableStateOf("读取中…") }
     var busy by remember { mutableStateOf(true) }
     val playing = remember { mutableStateListOf<String>() }
-    var sound by remember { mutableStateOf<String?>(null) }
+    var sound by remember { mutableStateOf(saved.sound) }
+    var pending by remember { mutableStateOf(saved.selected) }
+    cameraCache.Track {
+        CameraPage(draft, playing.toList().ifEmpty { pending }, sound,
+            playing.isNotEmpty() || (busy && saved.playing && pending.isNotEmpty()))
+    }
     fun close(link: String) {
         playing.remove(link)
         if (sound == link) sound = null
     }
     fun watch(link: String) {
         if (link in playing || playing.size >= MAX_VISIBLE_STREAMS) return
+        pending = emptyList()
         if (playing.isEmpty()) sound = link
         playing.add(link)
     }
@@ -115,7 +92,17 @@ internal fun CameraList(foreground: Boolean) {
         val recent = runCatching { store.loadHistory() }
         history = recent.getOrDefault(emptyList())
         runCatching { store.load() }
-            .onSuccess { links = it; busy = false; message = "" }
+            .onSuccess {
+                links = it
+                pending = pending.filter { link -> link in links }.take(MAX_VISIBLE_STREAMS)
+                if (saved.playing) {
+                    playing.addAll(pending)
+                    pending = emptyList()
+                }
+                if (sound !in links) sound = null
+                busy = false
+                message = ""
+            }
             .onFailure { message = "无法读取加密列表" }
         if (recent.isFailure && !busy) message = "无法读取历史记录"
     }
@@ -137,6 +124,7 @@ internal fun CameraList(foreground: Boolean) {
                         message = "新增 " + (next.size - links.size) + " 路 · 已去重"
                     } else message = "已移除"
                     links = next
+                    pending = pending.filter { it in next }
                     playing.filterNot { it in next }.forEach(::close)
                 }.onFailure { message = "未能保存，请重试" }
             busy = false
@@ -160,7 +148,12 @@ internal fun CameraList(foreground: Boolean) {
                     else -> "共 " + links.size + " 路 · 最多 4 路同屏"
                 }
                 Text(summary, Modifier.weight(1f), color = C.TextDim, fontSize = 12.sp, lineHeight = 16.sp)
-                if (links.size > 1 && playing.isEmpty()) {
+                if (pending.isNotEmpty() && !busy) {
+                    ToolAction("恢复 " + pending.size + " 路") {
+                        playing.addAll(pending)
+                        pending = emptyList()
+                    }
+                } else if (links.size > 1 && playing.isEmpty()) {
                     ToolAction(if (links.size <= MAX_VISIBLE_STREAMS) "全部播放" else "播放前 4 路", enabled = !busy) {
                         playing.addAll(links.take(MAX_VISIBLE_STREAMS))
                         sound = null

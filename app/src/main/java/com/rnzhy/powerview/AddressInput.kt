@@ -322,11 +322,11 @@ internal fun parsePortTargets(text: String): PortBatch = try {
 
 @Composable
 internal fun HostAddressBar(
+    draft: String, onDraft: (String) -> Unit,
     tool: HostTool, onApply: (List<String>) -> Unit, onApplyPorts: ((List<PortTarget>) -> Unit)? = null,
     onCancel: (() -> Unit)? = null, actionEnabled: Boolean = true, onChanged: () -> Unit = {},
     options: @Composable RowScope.() -> Unit = {},
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var recordOnClose by rememberSaveable { mutableStateOf(false) }
     val history = rememberAddressHistory()
@@ -358,7 +358,7 @@ internal fun HostAddressBar(
         expanded = true
     }
     fun replace(value: String) {
-        draft = value
+        onDraft(value)
         recordOnClose = true
         onChanged()
     }
@@ -382,7 +382,7 @@ internal fun HostAddressBar(
             }
         } else if (hosts.isEmpty()) open()
         else {
-            history.add(hosts)
+            record()
             onApply(hosts)
         }
     }

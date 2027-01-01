@@ -52,9 +52,9 @@ internal data class HomePanel(val label: String, val page: PanelPage? = null, va
 internal fun homePanels(
     plugs: List<MiDevice>, order: List<String> = emptyList(), slots: Set<Int> = setOf(0, 1),
 ) = buildList {
+    add(HomePanel(ui("电池")))
     PanelPage.entries.filter { slots.showsPanel(it.tab) }.forEach { add(HomePanel(it.title, it)) }
     add(HomePanel(ui("工具"), tools = true))
-    add(HomePanel(ui("电池")))
     plugs.distinctBy { it.did }.filter { it.did.isNotEmpty() }.forEach {
         add(HomePanel(it.name.ifBlank { it.model.ifBlank { ui("插座") } }, did = it.did))
     }

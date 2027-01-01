@@ -26,8 +26,8 @@ android {
         applicationId = "com.rnzhy.powerview"
         minSdk = 24
         targetSdk = 36
-        versionCode = 135
-        versionName = "2.5.9"
+        versionCode = 142
+        versionName = "2.5.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -87,6 +87,8 @@ android {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
     implementation(libs.androidx.core.ktx)

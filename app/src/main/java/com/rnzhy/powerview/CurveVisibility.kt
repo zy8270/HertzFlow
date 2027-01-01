@@ -50,7 +50,8 @@ internal class FieldVisibility(
     var hidden by mutableStateOf(prefs.getStringSet(source, null)?.toSet() ?: defaults)
         private set
 
-    private val orderKey = "order:$source"
+    // 发现页改版只切换排序键，保留之前选择隐藏的列。
+    private val orderKey = if (list && source == "device_discovery") "order:$source:v2" else "order:$source"
     private var order by mutableStateOf(runCatching {
         val array = JSONArray(prefs.getString(orderKey, "[]"))
         List(array.length()) { array.getString(it) }.distinct()
@@ -87,7 +88,8 @@ internal class FieldVisibility(
             title = { Text(title, color = C.Text, fontSize = 18.sp) },
             text = {
                 Column {
-                    Text(ui(if (source == "ping_monitor") "勾选要显示的列，长按拖动排序。" else if (list) "列表只导出勾选的字段，至少保留一列。"
+                    Text(ui(if (source == "device_discovery") "IP 地址固定在左侧。勾选要显示的列，长按拖动排序。"
+                        else if (source == "ping_monitor") "勾选要显示的列，长按拖动排序。" else if (list) "列表只导出勾选的字段，至少保留一列。"
                         else "取消勾选会隐藏按钮和曲线，数据仍会记录。"), color = C.TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     val scroll = rememberScrollState()

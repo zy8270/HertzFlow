@@ -22,9 +22,16 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-private class RouteTable(val host: String) {
-    val hops = mutableStateListOf<RouteHop>()
-    var status by mutableStateOf("等待中")
+private data class SavedRoute(val host: String, val status: String, val hops: List<RouteHop>)
+private data class RoutePage(val draft: String = "", val tables: List<SavedRoute> = emptyList())
+private val routeCache = ToolCache("routes", RoutePage())
+
+private class RouteTable(val host: String, saved: SavedRoute? = null) {
+    val hops = saved?.hops.orEmpty().toMutableStateList()
+    var status by mutableStateOf(saved?.status ?: "等待中")
+
+    fun snapshot() = SavedRoute(host,
+        if (status == "等待中" || status == "追踪中") "已中断" else status, hops.toList())
 }
 
 // 所有表格在启动任务前按输入顺序创建。共享跳点只查询一次位置。
@@ -58,13 +65,16 @@ private suspend fun followRoutes(tables: List<RouteTable>) = coroutineScope {
 
 @Composable
 internal fun RoutePanel() {
-    var tables by remember { mutableStateOf<List<RouteTable>>(emptyList()) }
+    val saved = routeCache.restore() ?: return
+    var draft by remember { mutableStateOf(saved.draft) }
+    var tables by remember { mutableStateOf(saved.tables.map { RouteTable(it.host, it) }) }
+    routeCache.Track { RoutePage(draft, tables.map { it.snapshot() }) }
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     fun begin(hosts: List<String>) {
         if (job != null) return
-        val next = hosts.map(::RouteTable)
+        val next = hosts.map { RouteTable(it) }
         tables = next
         scroll.requestScrollToItem(0)
         job = scope.launch {
@@ -79,6 +89,7 @@ internal fun RoutePanel() {
 
     Column(Modifier.fillMaxSize().imePadding()) {
         HostAddressBar(
+            draft = draft, onDraft = { draft = it },
             tool = HostTool.ROUTE,
             onApply = ::begin,
             onCancel = job?.let { task -> { task.cancel() } },

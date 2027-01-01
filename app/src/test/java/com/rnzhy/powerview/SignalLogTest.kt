@@ -41,8 +41,10 @@ class SignalLogTest {
             val disabled = setOf("a", "b").filterIndexed { i, _ -> mask and (4 shl i) != 0 }.toSet()
             val previous = AppSettings(recordBattery = mask and 1 != 0, recordSignal = mask and 2 != 0,
                 userStopped = true, disabledPlugs = disabled)
-            assertEquals(previous.copy(signalSelected = true, userStopped = false), previous.forNewLaunch())
+            assertEquals(previous.copy(userStopped = false), previous.forNewLaunch())
         }
+        assertFalse(AppSettings().forNewLaunch().signalSelected)
+        assertTrue(AppSettings(signalSelected = true).forNewLaunch().signalSelected)
         assertEquals(true, AppSettings().forNewLaunch().recordSignal)
     }
 

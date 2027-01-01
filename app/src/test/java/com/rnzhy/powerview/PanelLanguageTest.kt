@@ -35,7 +35,7 @@ class PanelLanguageTest {
             AppLanguage.english.value = true
             val english = homePanels(listOf(plug("1")))
             assertEquals(original.map { it.id }, english.map { it.id })
-            assertEquals(listOf("SIM 1", "SIM 2", "Wi-Fi", "Location", "Tools", "Battery", "客厅"), english.map { it.label })
+            assertEquals(listOf("Battery", "SIM 1", "SIM 2", "Wi-Fi", "Location", "Tools", "客厅"), english.map { it.label })
             assertEquals("Recording power", notificationTitle(false, true, false))
             assertEquals("Gateway ms", readout.reading(WIFI_PING).label)
             assertEquals("5.2", readout.reading(WIFI_PING).text)

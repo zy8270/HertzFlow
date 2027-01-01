@@ -22,6 +22,7 @@ import kotlin.math.*
 internal data class SpeedReading(
     val phase: String = "等待测速", val rate: Float = 0f, val latency: Double? = null,
     val download: Double? = null, val upload: Double? = null,
+    val selection: String? = null, val server: String? = null, val note: String? = null,
 )
 
 @Composable
