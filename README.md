@@ -10,7 +10,7 @@
   <a href="https://github.com/zy8270/HertzFlow/releases/download/v2.4.4/HertzFlow-2.4.4-arm64-v8a.apk"><b>下载 v2.4.4 APK</b></a>
   · <a href="CHANGELOG.md">更新日志</a>
   · <a href="https://github.com/zy8270/HertzFlow/releases">全部版本</a>
-  · <a href="LICENSE">MIT</a>
+  · <a href="LICENSE">MITNC-1.1</a>
 </p>
 
 <p align="center">Android 7.0 及以上 · arm64-v8a · 构建号 89</p>
@@ -252,4 +252,4 @@ APK 位于 `app/build/outputs/apk/release/app-release.apk`。连接测试设备�
 
 ## 许可证
 
-[MIT](LICENSE) · Rnzhy。Wi-Fi 厂商前缀表来自 [oui-data](https://github.com/silverwind/oui-data)，见[数据许可](app/src/main/assets/oui-LICENSE.txt)。
+[MITNC-1.1](LICENSE) · Rnzhy。Wi-Fi 厂商前缀表来自 [oui-data](https://github.com/silverwind/oui-data)，见[数据许可](app/src/main/assets/oui-LICENSE.txt)。
