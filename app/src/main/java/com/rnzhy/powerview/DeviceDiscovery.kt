@@ -105,7 +105,8 @@ internal fun discoveryHosts(subnet: String): Pair<List<String>, String?> = when 
 internal suspend fun probeDevice(ip: String): DiscoveredDevice? {
     val address = InetAddress.getByName(ip)
     val open = scanTcpPorts(address, fingerprintPorts, 700, parallel = fingerprintPorts.size)
-    val ms = open.minOfOrNull { it.ms ?: 0.0 } ?: measureIcmpEcho(address)
+    // ICMP 数据报套接字在部分系统（模拟器、受限内核）创建即抛 ErrnoException，当作无回复。
+    val ms = open.minOfOrNull { it.ms ?: 0.0 } ?: runCatching { measureIcmpEcho(address) }.getOrNull()
     if (open.isEmpty() && ms == null) return null
     return DiscoveredDevice(ip, ports = open.map { it.port }.sorted(), ms = ms)
 }
@@ -181,12 +182,20 @@ internal fun DeviceDiscovery() {
                     }
                 }.getOrNull()
                 val found = mutableListOf<DiscoveredDevice>()
-                val slots = Semaphore(32)
+                // 每路探测占用约 24 个 fd（21 个 socket + Selector），16 路并发不触及进程 fd 上限。
+                val slots = Semaphore(16)
                 coroutineScope {
                     targets.forEach { ip ->
                         launch {
+                            // 单台主机的系统级错误（ICMP 受限、fd 耗尽）只跳过该主机，不中断整个扫描。
                             val device = slots.withPermit {
-                                withContext(Dispatchers.IO) { probeDevice(ip) }
+                                try {
+                                    withContext(Dispatchers.IO) { probeDevice(ip) }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
                             }
                             scanned++
                             if (device != null) {
@@ -211,7 +220,9 @@ internal fun DeviceDiscovery() {
                 status = "已取消"
                 throw e
             } catch (e: Exception) {
-                status = "扫描失败 · " + e.javaClass.simpleName
+                // ErrnoException 的 message 含具体 errno（如 socket failed: EACCES），便于定位环境限制。
+                val detail = e.message?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                status = "扫描失败 · " + e.javaClass.simpleName + detail
             } finally {
                 job = null
             }
