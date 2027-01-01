@@ -80,13 +80,14 @@ internal class FieldVisibility(
             .clickable(role = Role.Button) { open = true }, contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_chart_eye), title, Modifier.size(18.dp), tint = C.Text)
         }
+        if (open) DimBehindPopup()
         if (open) AlertDialog(
             onDismissRequest = { open = false },
             containerColor = C.PanelAlt,
             title = { Text(title, color = C.Text, fontSize = 18.sp) },
             text = {
                 Column {
-                    Text(ui(if (list) "列表只导出勾选的字段，至少保留一列。"
+                    Text(ui(if (source == "ping_monitor") "勾选要显示的列，长按拖动排序。" else if (list) "列表只导出勾选的字段，至少保留一列。"
                         else "取消勾选会隐藏按钮和曲线，数据仍会记录。"), color = C.TextDim, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     val scroll = rememberScrollState()

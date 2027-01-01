@@ -157,6 +157,7 @@ fun RightSideDrawer(
  */
 @Composable
 fun PowerTopBar(
+    showMode: Boolean = true,
     title: String,
     onExitClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -218,8 +219,9 @@ fun PowerTopBar(
                 modifier = Modifier.size(22.dp),
             )
         }
+
         val showList = viewMode == ViewMode.CHART
-        Box(
+        if (showMode) Box(
             Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 44.dp)

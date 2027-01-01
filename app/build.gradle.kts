@@ -26,8 +26,8 @@ android {
         applicationId = "com.rnzhy.powerview"
         minSdk = 24
         targetSdk = 36
-        versionCode = 125
-        versionName = "2.4.4"
+        versionCode = 135
+        versionName = "2.5.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -54,6 +54,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 模拟器多为 x86_64；仅 debug 放开，release 仍只发 arm64 真机包
+            ndk {
+                abiFilters += "x86_64"
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
@@ -81,6 +87,8 @@ android {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.6.1")
+    implementation("androidx.media3:media3-ui:1.6.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)

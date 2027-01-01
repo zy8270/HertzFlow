@@ -9,7 +9,7 @@ class PanelLanguageTest {
     @Test fun panelIdsSurviveDeviceChanges() {
         val plugs = (1..45).map { plug(it.toString()) }
         val items = homePanels(plugs + plugs.first())
-        assertEquals(50, items.size)
+        assertEquals(51, items.size)
         assertEquals(items.size, items.distinctBy { it.id }.size)
         for (tab in 0..3) assertEquals(tab, selectedPanel(items, true, tab, "45").page?.tab)
         assertEquals("plug_45", selectedPanel(items, false, 3, "45").id)
@@ -35,7 +35,7 @@ class PanelLanguageTest {
             AppLanguage.english.value = true
             val english = homePanels(listOf(plug("1")))
             assertEquals(original.map { it.id }, english.map { it.id })
-            assertEquals(listOf("SIM 1", "SIM 2", "Wi-Fi", "Location", "Battery", "客厅"), english.map { it.label })
+            assertEquals(listOf("SIM 1", "SIM 2", "Wi-Fi", "Location", "Tools", "Battery", "客厅"), english.map { it.label })
             assertEquals("Recording power", notificationTitle(false, true, false))
             assertEquals("Gateway ms", readout.reading(WIFI_PING).label)
             assertEquals("5.2", readout.reading(WIFI_PING).text)

@@ -4,6 +4,7 @@ package com.rnzhy.powerview
 internal fun ui(label: String): String = if (!inEnglish) label else englishLabel(label)
 
 internal fun englishLabel(label: String): String = when (label) {
+    "工具" -> "Tools"
     "导出失败：" -> "Export failed: "
     "精度  " -> "Accuracy  "
     "间隔 " -> "Every "

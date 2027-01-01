@@ -64,9 +64,9 @@ class IndependentPanelsTest {
     @Test fun dragUsesStableIdsAndAppendsNewDevices() {
         val first = MiDevice("1", "a", "", "", "", "", false)
         val old = homePanels(listOf(first)).map { it.id }
-        val order = old.moved(5, 0)
+        val order = old.moved(6, 0)
         assertEquals("plug_1", order.first())
-        assertEquals(old, order.moved(0, 5))
+        assertEquals(old, order.moved(0, 6))
         val updated = homePanels(listOf(first.copy(did = "2"), first.copy(name = "b")), order)
         assertEquals(order + "plug_2", updated.map { it.id })
         assertEquals(order.drop(1), homePanels(emptyList(), order).map { it.id })

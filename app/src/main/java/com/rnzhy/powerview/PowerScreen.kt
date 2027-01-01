@@ -46,6 +46,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.fadeIn
@@ -250,8 +252,9 @@ internal fun PowerScreen(
     val panels = remember(plugDevices, inEnglish, settings.homeOrder, slots) {
         homePanels(plugDevices, settings.homeOrder, slots)
     }
-    val currentPanel = selectedPanel(panels, signalSelected, signalTab, sourceId)
-    val visible = foreground && !chartObscured && !signalSelected
+    var toolsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val currentPanel = if (toolsOpen) panels.first { it.tools } else selectedPanel(panels, signalSelected, signalTab, sourceId)
+    val visible = foreground && !chartObscured && !signalSelected && !toolsOpen
     // 只观察选中设备。其它插座写入时不应触发当前图表和列表的磁盘查询。
     val sourceVersion by produceState(0, sourceId, visible) {
         if (!visible) return@produceState
@@ -485,6 +488,8 @@ internal fun PowerScreen(
     }
 
     fun pickPanel(panel: HomePanel) {
+            toolsOpen = panel.tools
+            if (toolsOpen) return
             val tab = panel.page?.tab
             if (tab == null) {
                 Prefs.setMiActiveDid(panel.did)
@@ -527,7 +532,8 @@ internal fun PowerScreen(
             ) {
                 PowerTopBar(
                     title = currentPanel.label,
-                    titleTag = if (signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport?.let(::ui) },
+                    showMode = !toolsOpen,
+                    titleTag = if (toolsOpen || signalSelected) null else activePlug?.let { plugLiveMap[it.did]?.transport?.let(::ui) },
                     titleTagColor = when (plugLive?.transport) {
                         "LAN" -> CodeColors.Charging
                         "云端" -> CodeColors.Type
@@ -550,13 +556,13 @@ internal fun PowerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .then(
-                            if (settings.viewMode == ViewMode.LIST) {
+                            if (toolsOpen || settings.viewMode == ViewMode.LIST) {
                                 Modifier
                             } else {
                                 Modifier.verticalScroll(rememberScrollState())
                             }
                         )
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = if (toolsOpen) 12.dp else 16.dp),
                 ) {
                     val sourceRow: @Composable () -> Unit = {
                         PanelSelector(
@@ -567,7 +573,10 @@ internal fun PowerScreen(
                             onTogglePower = { toggleRecordingFor(it) },
                         )
                     }
-                    if (signalSelected) {
+                    if (toolsOpen) {
+                        sourceRow()
+                        Column(Modifier.weight(1f).navigationBarsPadding()) { NetworkTools(foreground) }
+                    } else if (signalSelected) {
                         SignalHome(sourceRow, settings, tab = signalTab, interactive = chartInteractive, gps = signalGps,
                             onGpsChange = { signalGps = it }, onToggleRecording = { toggleSignal(signalTab) },
                             onEnterAod = onEnterAod)
@@ -662,13 +671,13 @@ internal fun PowerScreen(
                         }
 
                     }
-                    Spacer(Modifier.height(16.dp))
+                    if (!toolsOpen) Spacer(Modifier.height(16.dp))
                 }
 
                 // ---------------- 调试日志：置底、可折叠 ----------------
                 // 开关关掉后连标题都不再出现
                 AnimatedVisibility(
-                    visible = !signalSelected && settings.showDebugPanel,
+                    visible = !toolsOpen && !signalSelected && settings.showDebugPanel,
                     enter = expandVertically(tween(PANEL_MS)) + fadeIn(tween(CONTROL_MS)),
                     exit = shrinkVertically(tween(PANEL_MS)) + fadeOut(tween(CONTROL_MS)),
                 ) {
@@ -2023,12 +2032,17 @@ private fun PingAddressSettings() {
     SettingsItem(ui("公网延迟测试地址"), saved.first(), Modifier.clickable(role = Role.Button) { open = true },
         subtitleLines = 1) { Text(ui("设置"), color = CodeColors.PowerLine, fontSize = 13.sp) }
     if (!open) return
-    var entries by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ArrayList(saved)) }
+    var entries by androidx.compose.runtime.saveable.rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.listSaver<List<TextFieldValue>, String>(
+            save = { fields -> fields.map { it.text } },
+            restore = { texts -> texts.map(::editAtEnd) },
+        )
+    ) { mutableStateOf(saved.map(::editAtEnd)) }
     val errors = entries.mapIndexed { index, value ->
-        val host = value.trim()
+        val host = value.text.trim()
         when {
             !validPingHost(host) -> ui("请输入域名或 IP，不含协议、端口或路径")
-            entries.take(index).any { it.trim().equals(host, true) } -> ui("请使用不同的地址")
+            entries.take(index).any { it.text.trim().equals(host, true) } -> ui("请使用不同的地址")
             else -> null
         }
     }
@@ -2037,6 +2051,7 @@ private fun PingAddressSettings() {
         containerColor = CodeColors.PanelAlt,
         title = { Text(ui("公网延迟测试地址")) },
         text = {
+            val primary = rememberPopupFocus()
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(ui("通过 Wi-Fi 依次 Ping。主地址不通时使用备用地址，每分钟重试主地址。"), fontSize = 13.sp)
                 entries.forEachIndexed { i, value ->
@@ -2045,7 +2060,7 @@ private fun PingAddressSettings() {
                         onValueChange = { input -> entries = ArrayList(entries).apply { set(i, input) } },
                         label = { Text(if (i == 0) ui("主地址") else (if (inEnglish) "Backup $i" else "备用地址 $i")) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(primary) else Modifier),
                         isError = errors[i] != null,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri
@@ -2053,13 +2068,13 @@ private fun PingAddressSettings() {
                     )
                     errors[i]?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFF9999)) }
                 }
-                TextButton(onClick = { entries = ArrayList(defaultPingHosts) }) { Text(ui("恢复默认")) }
+                TextButton(onClick = { entries = defaultPingHosts.map(::editAtEnd) }) { Text(ui("恢复默认")) }
             }
         },
         dismissButton = { TextButton(onClick = { open = false }) { Text(ui("取消")) } },
         confirmButton = {
             TextButton(enabled = errors.all { it == null }, onClick = {
-                saved = entries.map { it.trim() }
+                saved = entries.map { it.text.trim() }
                 val editor = context.pingPreferences().edit()
                 saved.forEachIndexed { i, host -> editor.putString("host$i", host) }
                 editor.apply()

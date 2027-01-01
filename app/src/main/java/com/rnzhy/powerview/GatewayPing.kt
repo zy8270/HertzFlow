@@ -28,14 +28,12 @@ internal fun matchesEcho(bytes: ByteArray, count: Int, v6: Boolean, token: Long)
     count == 16 && bytes.size >= count && bytes[0].toInt() and 255 == (if (v6) 129 else 0) &&
         bytes[1].toInt() == 0 && ByteBuffer.wrap(bytes).getLong(8) == token
 
-private data class Target(val network: Network, val address: InetAddress)
-
-// Linux 的 ICMP 数据报套接字负责标识符和校验和。限定实际 Wi-Fi 网络和回复来源。
-private fun Target.ping(onSent: () -> Unit): Double? {
+// Linux 的 ICMP 数据报套接字负责标识符和校验和。网关测量绑定当前 Wi-Fi，工具页沿用系统默认路由。
+internal fun measureIcmpEcho(address: InetAddress, network: Network? = null, onSent: () -> Unit = {}): Double? {
     val v6 = address is Inet6Address
     val fd = Os.socket(if (v6) AF_INET6 else AF_INET, SOCK_DGRAM, if (v6) IPPROTO_ICMPV6 else IPPROTO_ICMP)
     try {
-        network.bindSocket(fd)
+        network?.bindSocket(fd)
         val timeout = StructTimeval.fromMillis(800)
         Os.setsockoptTimeval(fd, SOL_SOCKET, SO_RCVTIMEO, timeout)
         Os.setsockoptTimeval(fd, SOL_SOCKET, SO_SNDTIMEO, timeout)
@@ -150,7 +148,7 @@ internal class WifiPingSampler(private val app: Context) {
             probe.result = runCatching {
                 val ip = resolve()
                 ensureActive()
-                Target(network, ip).ping { probe.sent = true }
+                measureIcmpEcho(ip, network) { probe.sent = true }
             }.getOrNull()
         }
         return probe

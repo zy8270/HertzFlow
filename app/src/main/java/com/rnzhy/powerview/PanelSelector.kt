@@ -45,14 +45,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rnzhy.powerview.ui.theme.CodeColors as C
 
-internal data class HomePanel(val label: String, val page: PanelPage? = null, val did: String = "") {
-    val id get() = page?.let { signalHeadlineKey(it.tab) } ?: powerHeadlineKey(did)
+internal data class HomePanel(val label: String, val page: PanelPage? = null, val did: String = "", val tools: Boolean = false) {
+    val id get() = if (tools) "tools" else page?.let { signalHeadlineKey(it.tab) } ?: powerHeadlineKey(did)
 }
 
 internal fun homePanels(
     plugs: List<MiDevice>, order: List<String> = emptyList(), slots: Set<Int> = setOf(0, 1),
 ) = buildList {
     PanelPage.entries.filter { slots.showsPanel(it.tab) }.forEach { add(HomePanel(it.title, it)) }
+    add(HomePanel(ui("工具"), tools = true))
     add(HomePanel(ui("电池")))
     plugs.distinctBy { it.did }.filter { it.did.isNotEmpty() }.forEach {
         add(HomePanel(it.name.ifBlank { it.model.ifBlank { ui("插座") } }, did = it.did))
@@ -122,10 +123,11 @@ internal fun PanelSelector(
             }
         }
         val rail = C.Panel
+        val railHeight = if (selected.tools) 36.dp else 46.dp
         val toggleLabel = if (expanded) ui("收起面板") else ui("展开全部面板")
         Row(Modifier.fillMaxWidth().background(rail, RoundedCornerShape(8.dp)),
             verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.heightIn(min = 46.dp)
+            Box(Modifier.heightIn(min = railHeight)
                 .clickable(role = Role.Button, onClickLabel = toggleLabel) { fromRight = false; expanded = !expanded }
                 .padding(start = 11.dp, end = 4.dp), contentAlignment = Alignment.Center) {
                 Text(ui("面板："), color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -148,18 +150,18 @@ internal fun PanelSelector(
                     val active = panel == selected
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (index > 0) Box(Modifier.width(1.dp).height(16.dp).background(C.Border))
-                        Box(Modifier.widthIn(max = width * 0.5f).heightIn(min = 46.dp)
+                        Box(Modifier.widthIn(max = width * 0.5f).heightIn(min = railHeight)
                             .selectable(active, role = Role.Tab) { choose(panel) }, contentAlignment = Alignment.Center) {
                             Text(panel.label, color = motionColor(if (active) C.PowerLine else C.Text),
                                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 13.dp))
+                                modifier = Modifier.padding(horizontal = if (selected.tools) 9.dp else 13.dp))
                         }
                     }
                 }
             }
             Box(Modifier.width(1.dp).height(20.dp).background(C.Border))
-            IconButton(onClick = { fromRight = true; expanded = !expanded }, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = { fromRight = true; expanded = !expanded }, modifier = Modifier.size(if (selected.tools) 36.dp else 42.dp)) {
                 Icon(Icons.Filled.ArrowDropDown, toggleLabel,
                     modifier = Modifier.size(24.dp).turnTo(if (expanded) 180f else 0f), tint = C.Text)
             }
@@ -180,6 +182,7 @@ internal fun PanelSelector(
         }
         Box(Modifier.align(if (fromRight) Alignment.CenterEnd else Alignment.CenterStart)
             .width(menuWidth).height(46.dp)) {
+            if (expanded) DimBehindPopup()
             DropdownMenu(expanded, { expanded = false }, modifier = Modifier.width(menuWidth).heightIn(max = maxMenu),
                 scrollState = menuScroll, containerColor = C.PanelAlt, shape = RoundedCornerShape(10.dp)) {
                 SortableRows(panels, menuScroll, rowHeight, idOf = { it.id },
@@ -192,6 +195,7 @@ internal fun PanelSelector(
                     Spacer(Modifier.width(6.dp))
                     Text(panel.label, color = if (active) C.PowerLine else C.Text, fontSize = 14.sp,
                         modifier = Modifier.weight(1f).padding(end = 8.dp), lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (panel.tools) return@SortableRows
                     if (panel.page != null) {
                         val tab = panel.page.tab
                         RecordingPill(tab in starts, { onToggleSignal(tab) })

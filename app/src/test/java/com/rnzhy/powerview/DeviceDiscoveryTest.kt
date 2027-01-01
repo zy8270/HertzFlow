@@ -1,0 +1,47 @@
+package com.rnzhy.powerview
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class DeviceDiscoveryTest {
+    @Test fun classifyPrefersSpecificSignatures() {
+        assertEquals("本机", classifyDevice("192.0.2.9", listOf(80), "192.0.2.9", "192.0.2.1"))
+        assertEquals("网关/路由", classifyDevice("192.0.2.1", listOf(80, 443), "192.0.2.9", "192.0.2.1"))
+        assertEquals("摄像头/NVR", classifyDevice("192.0.2.4", listOf(554, 80), null, null))
+        assertEquals("打印机", classifyDevice("192.0.2.5", listOf(9100), null, null))
+        assertEquals("Windows 电脑", classifyDevice("192.0.2.6", listOf(3389, 445), null, null))
+        assertEquals("米家设备", classifyDevice("192.0.2.7", listOf(54321), null, null))
+        assertEquals("电视/投屏", classifyDevice("192.0.2.8", listOf(8009), null, null))
+        assertEquals("Windows/NAS", classifyDevice("192.0.2.10", listOf(445), null, null))
+        assertEquals("Linux/NAS", classifyDevice("192.0.2.11", listOf(22), null, null))
+        assertEquals("Web 管理", classifyDevice("192.0.2.12", listOf(443), null, null))
+        assertEquals("未知设备", classifyDevice("192.0.2.13", listOf(12345), null, null))
+        assertEquals("在线设备", classifyDevice("192.0.2.14", emptyList(), null, null))
+    }
+
+    @Test fun arpParsingKeepsCompletedEntriesOnly() {
+        val text = "IP address       HW type     Flags       HW address            Mask     Device\n" +
+            "192.168.3.1      0x1         0x2         AA:BB:CC:DD:EE:FF     *        wlan0\n" +
+            "192.168.3.9      0x1         0x0         00:00:00:00:00:00     *        wlan0\n" +
+            "192.168.3.8      0x1         0x2         ff:ff:ff:ff:ff        *        wlan0\n"
+        val table = parseArpTable(text)
+        assertEquals("aa:bb:cc:dd:ee:ff", table["192.168.3.1"])
+        assertFalse(table.containsKey("192.168.3.9"))
+        assertFalse(table.containsKey("192.168.3.8"))
+    }
+
+    @Test fun ipv4HelpersRoundTrip() {
+        assertEquals(0x01020304, ipv4ToInt("1.2.3.4"))
+        assertEquals("192.168.3.254", intToIpv4(ipv4ToInt("192.168.3.254")!!))
+        assertNull(ipv4ToInt("192.168.3"))
+        assertNull(ipv4ToInt("192.168.03.1"))
+        assertNull(ipv4ToInt("192.168.3.256"))
+    }
+
+    @Test fun discoveryHostsValidateSubnetOrIp() {
+        assertEquals((1..254).map { "192.0.2.$it" }, discoveryHosts("192.0.2.5/24").first)
+        assertEquals(listOf("10.0.2.2"), discoveryHosts("10.0.2.2").first)
+        assertNotNull(discoveryHosts("192.0.2.5/23").second)
+        assertNotNull(discoveryHosts("not a host").second)
+    }
+}
